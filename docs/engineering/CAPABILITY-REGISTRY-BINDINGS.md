@@ -27,8 +27,10 @@ so every proof stops verifying after a refresh and must be produced again
 against the new bindings. All acceptance and production rows are unproven
 today, so a refresh currently invalidates no recorded evidence. The catalog
 changes shipped in 0.13.0 and 0.13.10 (commits `297a638`, `230693f`,
-`1601b8f`) drifted without a refresh and blocked every proof until 0.13.11
-was repaired.
+`1601b8f`) drifted without a refresh: every release tag from v0.13.0 to
+v0.13.11 still records the stale `catalog-schema` digest, so
+`checked_bindings` blocked every proof. The binding was refreshed after
+0.13.11; that refresh is unreleased source, and no release tag contains it.
 
 ## Guard
 
