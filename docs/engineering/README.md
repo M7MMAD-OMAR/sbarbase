@@ -8,6 +8,8 @@ Continuity notes for coding agents are in [handoff](handoff/README.md). The chro
 
 Start with the [project goal](../../PROJECT_GOAL.md), [product and portability plan](plans/2026-10-03-product-and-portability-plan.md), [execution method](plans/2026-10-03-gauntlet-execution-method.md), [native placement identity](plans/2026-10-03-native-placement-identity.md) and [scoped evidence ledger](gauntlet-ledger.json). The ledger includes immutable local packet references; those raw packets are not distributed as public evidence. Accepted fragments do not establish complete native placement or production readiness. [Project layout](../reference/project-layout.md) explains the source and documentation structure.
 
+- [Capability registry bindings](CAPABILITY-REGISTRY-BINDINGS.md): what the registry pins by SHA-256, the refresh procedure for a changed bound file and the guard test that fails while a binding is stale.
+
 - [Original configured Cron and HTTP effects](reviews/2026-10-04-native-cron-effects.md): accepted bounded effects, source identity, preservation and cleanup; broader native/recovery/security gates remain open.
 
 - [Streaming backup transport](reviews/2026-10-04-streaming-backup-transport.md): accepted offline transport regressions and atomic-publication limits; historical patched-candidate refusals remain recorded.
