@@ -32,7 +32,7 @@ python_tests() {
     if [ "$quick" = true ]; then
         status=0
         # Fast suites only: no Docker and no git metadata. A pattern with no file on
-        # this branch, test_registry_bindings.py today, is skipped, not a failure.
+        # the branch is skipped, not a failure.
         for pattern in 'test_doc*.py' 'test_capability_registry.py' 'test_plan_acceptance.py' 'test_registry_bindings.py'; do
             found=''
             for file in lab/$pattern; do

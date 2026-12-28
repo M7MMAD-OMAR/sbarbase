@@ -1,6 +1,6 @@
 # The local release check
 
-Recorded 2026-12-28, after the audit that found a stale capability binding shipped in four releases. The test workflows had left GitHub Actions in October 2026, by decision, and since then the Bun suite ran only at release time and the Python suite ran almost nowhere between releases. This gate moves that first line of defense onto the machine that has the checkout. Nothing runs on a third-party service; GitHub Actions stays out.
+Recorded 2026-12-28, after the audit that found a stale capability binding in every release from v0.13.0 to v0.13.11. The test workflows had left GitHub Actions in October 2026, by decision, and since then the Bun suite ran only at release time and the Python suite ran almost nowhere between releases. This gate moves that first line of defense onto the machine that has the checkout. Nothing runs on a third-party service; GitHub Actions stays out.
 
 ## What it runs
 
