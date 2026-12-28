@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Opt-in pre-push gate, installed by scripts/install-git-hooks.sh. When a push
+# updates main or any tag, run the quick release check first. Skip it for one
+# push with: SBARBASE_SKIP_HOOK=1 git push ...
+set -euo pipefail
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+if [ "${SBARBASE_SKIP_HOOK:-}" = 1 ]; then
+    printf 'pre-push: SBARBASE_SKIP_HOOK=1, the quick release check did NOT run.\n' >&2
+    exit 0
+fi
+
+gate=''
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case $local_ref in
+        refs/heads/main|refs/tags/*)
+            # An all-zero object id is a deletion: it pushes no new code.
+            if [ -n "${local_oid//0/}" ]; then gate=1; fi ;;
+    esac
+done
+
+if [ -n "$gate" ]; then
+    printf 'pre-push: main or a tag moves, running the quick release check first.\n'
+    sh "$repo/scripts/release-check.sh" --quick
+fi
