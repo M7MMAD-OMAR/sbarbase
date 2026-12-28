@@ -8,10 +8,10 @@ Sbarbase runs many Supabase projects on one server that you can back up, restore
 
 | Version | Status | Security fixes |
 | --- | --- | --- |
-| 0.1.x | In development | Fixed on `main` on a best effort basis; no backports, no production support |
-| Earlier | Not released | None |
+| 0.13.x | Latest release series; 0.13.11 (2026-11-22) is the newest published release | Fixed on `main` on a best effort basis and shipped in the next 0.13.x release; no backports, no production support |
+| Earlier | Superseded | None |
 
-There is no production support at any version. A fix lands on `main` and in the next 0.1.x release entry in the [changelog](CHANGELOG.md).
+There is no production support at any version. A fix lands on `main` and in the next 0.13.x release entry in the [changelog](CHANGELOG.md).
 
 ## Reporting a vulnerability
 
