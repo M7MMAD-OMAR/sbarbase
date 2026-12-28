@@ -1,7 +1,7 @@
 {
-  "tag": "public.ecr.aws/supabase/storage-api:v1.83.3",
-  "id": "sha256:2cea04f1ec8f174521f79382334ea3a97959b1a6770be30c6d6bc4a9e2779428",
+  "tag": "public.ecr.aws/supabase/storage-api:v1.112.8",
+  "id": "sha256:7f7f2b14b0e47b30fecc79fc46603f56d411c930a474109429c68b7da5ed4ba4",
   "digests": [
-    "public.ecr.aws/supabase/storage-api@sha256:2cea04f1ec8f174521f79382334ea3a97959b1a6770be30c6d6bc4a9e2779428"
+    "public.ecr.aws/supabase/storage-api@sha256:7f7f2b14b0e47b30fecc79fc46603f56d411c930a474109429c68b7da5ed4ba4"
   ]
 }

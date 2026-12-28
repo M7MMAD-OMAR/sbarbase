@@ -16,17 +16,17 @@
     {
       "id": "images",
       "path": "lab/images.lock.json",
-      "sha256": "755a7e8ea3903d74149be70c4c7edfe7041b70cd9ba74cf2f543a7de6be195a2"
+      "sha256": "09d35c30faa013eaf0705fa083ca8526e931bf89f401b58ca845fe95d1913534"
     },
     {
       "id": "storage-images",
       "path": "lab/storage-image.lock.json",
-      "sha256": "cea47aa7f50415097b47ba135db61f9d42b83990377a663f28089d3473973cf9"
+      "sha256": "367c2aac7465ee9560804a9aa3a78247f2347874102f4b6b77183de7345e0ea3"
     },
     {
       "id": "realtime-images",
       "path": "lab/realtime-image.lock.json",
-      "sha256": "99d5507a84ce702995a4d390b833bcd2f78c41c7eaa3441924dcc9f4118e8ef6"
+      "sha256": "749101782d1552c6d0f460b826a90c5c87421f97573699ff1c7337b07c58eb16"
     },
     {
       "id": "functions-images",
