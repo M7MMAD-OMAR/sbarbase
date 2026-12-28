@@ -441,8 +441,10 @@ test('a Realtime message above 4 MiB drops the socket and never reaches the upst
     for (let tries = 0; received.length === 0 && tries < 50; tries += 1) await Bun.sleep(50);
     expect(received).toEqual([4 * 1024 * 1024]);
     socket.send(new Uint8Array(4 * 1024 * 1024 + 1));
-    // Bun drops the connection without a close frame ('Received too big message'), so the client sees 1006, not 1009.
-    expect(await code).toBe(1006);
+    // Bun enforces the cap itself: 1.3.14 drops the connection without a close frame, so the
+    // client sees 1006; Bun 1.4.5 sends the standard's 1009 frame. Either way the oversized
+    // message never reaches the upstream, as the expectations below assert.
+    expect([1006, 1009]).toContain(await code);
     for (let tries = 0; !upstreamClosed && tries < 50; tries += 1) await Bun.sleep(50);
     expect(upstreamClosed).toBe(true);
     expect(received).toEqual([4 * 1024 * 1024]);

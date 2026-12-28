@@ -304,7 +304,9 @@ const secure = Bun.serve<Bridge>({
   hostname: '127.0.0.1',
   tls: {cert: Bun.file(options.cert), key: Bun.file(options.key)},
   websocket: {
-    // Bun's own default is 16 MiB; past this Bun drops the connection (the client sees 1006).
+    // Bun's own default is 16 MiB; past this cap Bun drops the socket: 1.3.14 without a close
+    // frame, the client sees 1006; Bun 1.4.5 sends the standard's 1009 frame (both measured
+    // 2026-12-28).
     maxPayloadLength: SOCKET_MESSAGE_MAX,
     open(socket) {
       const deadline = Date.now() + options.retryWindow;
