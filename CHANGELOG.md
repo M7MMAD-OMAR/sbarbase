@@ -6,12 +6,34 @@ All notable changes to sbarbase. The format follows Keep a Changelog and the
 project uses Semantic Versioning, which for a 0.x version means the interface may
 still change between releases.
 
-This source release is 0.13.10. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets. [Status](docs/reference/status.md) distinguishes source from the installed revision.
+This source release is 0.13.11. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets. [Status](docs/reference/status.md) distinguishes source from the installed revision.
 
 ## [Unreleased]
 
+### Fixed
+
+- A request that arrived at the console TLS proxy while the console restarted received 502 at once under Bun 1.4 and later: Bun reports a refused upstream connect as `ECONNREFUSED` there, and the proxy retried only the `ConnectionRefused` error that Bun 1.3.14, the version the project pins, reports. The proxy now retries on both spellings, and the Realtime WebSocket path reads the failure the same way. Three further differences under Bun 1.4.5 remain recorded as open work in src/ (the early answer close in `src/http/local-server.ts`, connection accounting in the graceful stop, and the handshake timeout in `src/http/database-proxy.ts`); the project still pins Bun 1.3.14. The retry tests ran under both Bun versions; the live run on a Docker host has not been done.
+- The capability registry binding `catalog-schema` in `deploy/capabilities/registry.json` matches `src/control/catalog.ts` again. It had been stale since 0.13.0, so every capability proof was refused. A new guard, `lab/test_registry_bindings.py`, fails on a stale binding and names the refresh, and `docs/engineering/CAPABILITY-REGISTRY-BINDINGS.md` describes the procedure.
+- The documentation states the released version, 0.13.11, and the newest evidence-backed state of the owner installation again. The changelog gains the missing 0.13.11, 0.11.2 and 0.11.1 entries; the handoff, the plans index, the threat model and the thin Arabic siblings are brought up to date with what shipped.
+
+### Security
+
+- Vite is updated to 8.4.6, which closes the critical dev-server advisory GHSA-p4f5-76q4-ffq7 and the other vite 8.3.0 advisories. Hono 4.13.28 and @hono/node-server 1.19.20 are forced through overrides on the path of the hosted /mcp endpoint, and the other direct dependencies and the website's get their minor updates. One moderate advisory remains on that path: @hono/node-server below 2.1.3 (GHSA-rmxm-3fg6-px4f), which needs a major override.
+- Staged, not released, and waiting for the live gate: `storage-api` v1.112.8 (closes the critical GHSA-fgvp-cqg6-q8h2, plus GHSA-3m3f-pjv4-x2fp, GHSA-96wh-5j83-x95c and GHSA-2p28-q2vx-mw6w), `gotrue` v2.200.0 (GHSA-3vm6-7667-4q5h and GHSA-r7g6-jjgr-mh3q) and `realtime` v2.190.20 (GHSA-2rcv-vpjw-5g6c), each with its dated entry under `docs/upstream/`. They must not ship before the live gate runs; for Storage the way back is a restore.
+
 ### Added
 
+- A local release check: `sh scripts/release-check.sh` runs the source suites on a development machine or a second machine (`--quick` for a fast subset, `--list` to print the steps), with an opt-in pre-push hook (`scripts/install-git-hooks.sh`) and a `scripts/bump-version.py` that sets the version in package.json, release.json and the registry together. Described in the contributing guide and in `docs/engineering/LOCAL-RELEASE-CHECK.md`. It replaces nothing on GitHub Actions: the owner removed those test runs on purpose.
+
+### Changed
+
+- Repository hygiene: browser captures under `output/` and the tool state directory `.mimosa/` are ignored now; the superseded `fragments/` folder and one unreferenced script (`lab/verify-owner-completion.py`) are gone; GitHub issue templates, a pull request template and CODEOWNERS are added.
+
+## [0.13.11] - 2026-11-22
+
+### Added
+
+- **Sign in with Telegram.** Each environment's sign-in settings gain a Telegram provider (OpenID Connect, Log In With Telegram), applied and restored with the other auth settings. See [sign-in](docs/guides/sign-in.md).
 - A test runs the connection headroom rule against a real PostgreSQL catalog: a deleted environment keeps its database with connections allowed and only its logins closed, stops counting, counts again after a restore, and counting twice changes nothing.
 
 ### Changed
@@ -152,6 +174,18 @@ This source release is 0.13.10. Check [Latest on GitHub](https://github.com/M7MM
 - PGMQ activation prepares its fixed schema and preserves database-local ownership through an upstream-derived read-only adapter. Shared server statistics remain denied. Capabilities are available at `GET /v1/capabilities` and MCP resource `sbarbase://capabilities`.
 - Website documentation images are served locally, and the missing Arabic Storage credential guide is included.
 - Signed source releases are published from verified draft downloads and checksums. Replays reconcile published assets; older stable tags cannot demote a newer published version from Latest.
+
+## [0.11.2] - 2026-11-08
+
+### Fixed
+
+- The Fanio Storage credential issuer accepted a request whose `Host` or forwarding headers were forged. The local server now records on each request the origin of the listener that actually received it, a process-local marker on the original Request that headers cannot create, and the issuer compares it with the configured console port before it answers: only a request opened by the console's own TLS proxy on that port passes, and the private candidate listener and direct access behind the proxy are refused even with a forged fixed host. (Entry written 2026-12-28 from the tagged commits; the release has no published GitHub notes.)
+
+## [0.11.1] - 2026-11-08
+
+### Added
+
+- **A purpose-scoped Storage credential issuer for the Fanio runtime.** A service-owned policy file under `.secrets/upstream/` lets Sbarbase issue short-lived, Storage-only tokens with audience `sbarbase:storage` that expire after one hour and are bound to an environment, a purpose, a generation and a role. The policy keeps only SHA-256 hashes of the bootstrap values and refuses their reuse across purposes or environments; the gateway refuses a Storage-audience token on any non-Storage route. See [the guide](docs/guides/fanio-storage-credentials.md). (Entry written 2026-12-28 from the tagged commits; the release has no published GitHub notes.)
 
 ## [0.11.0] - 2026-10-30
 
