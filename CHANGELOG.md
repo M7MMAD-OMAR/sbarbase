@@ -40,6 +40,10 @@ This source release is 0.13.11. Check [Latest on GitHub](https://github.com/M7MM
 
 - The guides no longer say that deleting an environment holds its connections, CPU and memory. Since 0.13.7 and 0.13.8 it does not; only one of the eight environment places is held until the purge.
 
+### Fixed
+
+- Sign in with Telegram keeps working after a code rollback. The provider's settings live in a sibling file (`-auth.telegram.json`), so an older build still reads the environment's other providers instead of refusing them; the reconcile journals the undo plan for the custom provider row before it changes one, so the row is put back even if the supervisor dies in between; and the console's admin calls no longer go through a proxy.
+
 ## [0.13.10] - 2026-11-22
 
 ### Changed

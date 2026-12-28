@@ -1,6 +1,6 @@
 # Optional services: off by default, one place to control them, opt-in sleep
 
-Status: proposal, nothing built. Written 2026-10-30 after a read-only review of the real server (v0.9.2 then v0.10.2).
+Status: proposal when written on 2026-10-30, after a read-only review of the real server (v0.9.2 then v0.10.2); shipped in 0.11.0 (the Services page, on demand mode and the idle hints), with the cold start measurement recorded under `docs/evidence/optional-services-2026-10-30/`.
 
 ## Why
 
