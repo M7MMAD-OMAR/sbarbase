@@ -2,7 +2,9 @@
 
 Every case runs the tool on temporary copies of the real files, so the checked
 out versions are never touched and the byte-for-byte claim is held to the real
-formatting of package.json, release.json and the capability registry.
+formatting of package.json, release.json and the capability registry. The
+versions come from the checked out package.json, so the cases stay right after
+a real bump instead of pinning the release they were written against.
 """
 import contextlib
 import importlib.util
@@ -17,6 +19,16 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('bump_version',ROOT/'scripts'/'bump-version.py')
 bump_version=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bump_version)
+
+MAJOR,MINOR,PATCH=(int(part) for part in
+                   json.loads((ROOT/'package.json').read_text(encoding='utf-8'))['version'].split('.'))
+# One patch above what the files carry: always newer.
+NEXT=f'{MAJOR}.{MINOR}.{PATCH+1}'
+# One minor above with patch 0: always a different, valid version, whatever the
+# checked out release is.
+OTHER=f'{MAJOR}.{MINOR+1}.0'
+# One patch below, or the same version when the patch is 0: never newer.
+NOT_NEWER=f'{MAJOR}.{MINOR}.{max(PATCH-1,0)}'
 
 
 class BumpVersionTests(unittest.TestCase):
@@ -34,39 +46,42 @@ class BumpVersionTests(unittest.TestCase):
 
     def test_a_bump_updates_all_three_and_keeps_the_formatting(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            bump_version.bump(self.root,'0.13.12')
+            bump_version.bump(self.root,NEXT)
         for file in bump_version.VERSION_FILES:
             text=(self.root/file).read_text(encoding='utf-8')
-            self.assertEqual(text,self.original(file).replace('"0.13.11"','"0.13.12"',1),
+            carried=json.loads(self.original(file))['version']
+            self.assertEqual(text,self.original(file).replace(f'"{carried}"',f'"{NEXT}"',1),
                              file+' must change only its version line')
-            self.assertEqual(json.loads(text)['version'],'0.13.12')
+            self.assertEqual(json.loads(text)['version'],NEXT)
 
     def test_a_disagreement_is_reported_and_stops_the_bump(self):
+        carried=json.loads(self.original('release.json'))['version']
         (self.root/'release.json').write_text(
-            self.original('release.json').replace('0.13.11','0.13.10'),encoding='utf-8')
+            self.original('release.json').replace(f'"{carried}"',f'"{OTHER}"',1),encoding='utf-8')
         printed=io.StringIO()
         with contextlib.redirect_stdout(printed):
             agreed=bump_version.report(self.root)
             self.assertFalse(agreed)
-            self.assertIn('0.13.10',printed.getvalue())
-            self.assertIn('0.13.11',printed.getvalue())
+            self.assertIn(OTHER,printed.getvalue())
+            self.assertIn(carried,printed.getvalue())
         before={file:(self.root/file).read_text(encoding='utf-8') for file in bump_version.VERSION_FILES}
         with self.assertRaises(SystemExit):
-            bump_version.bump(self.root,'0.13.12')
+            bump_version.bump(self.root,NEXT)
         for file,text in before.items():
             self.assertEqual((self.root/file).read_text(encoding='utf-8'),text)
 
     def test_bad_input_is_refused_without_writing(self):
         before={file:(self.root/file).read_text(encoding='utf-8') for file in bump_version.VERSION_FILES}
-        for bad in ('0.13','one.two.three','0.13.11','0.13.10'):
+        for bad in ('0.13','one.two.three',f'{MAJOR}.{MINOR}.{PATCH}',NOT_NEWER):
             with self.assertRaises(SystemExit):
                 bump_version.bump(self.root,bad)
         for file,text in before.items():
             self.assertEqual((self.root/file).read_text(encoding='utf-8'),text)
 
     def test_check_exits_one_on_a_disagreement_and_zero_on_agreement(self):
+        carried=json.loads(self.original('package.json'))['version']
         (self.root/'package.json').write_text(
-            self.original('package.json').replace('0.13.11','0.13.12'),encoding='utf-8')
+            self.original('package.json').replace(f'"{carried}"',f'"{OTHER}"',1),encoding='utf-8')
         with contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
                 bump_version.main(['--check'],root=self.root)
@@ -75,7 +90,7 @@ class BumpVersionTests(unittest.TestCase):
         for file in bump_version.VERSION_FILES:
             (self.root/file).write_text(self.original(file),encoding='utf-8')
         with contextlib.redirect_stdout(io.StringIO()):
-            bump_version.bump(self.root,'0.13.12')
+            bump_version.bump(self.root,NEXT)
             with self.assertRaises(SystemExit) as raised:
                 bump_version.main(['--check'],root=self.root)
         self.assertEqual(raised.exception.code,0)
