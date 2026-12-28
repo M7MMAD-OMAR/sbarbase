@@ -1,6 +1,6 @@
 # Authentication workspace in the console
 
-Status: study and proposal, 2026-10-30. Phase A0 (read side) is the first change after this plan. Labels: VERIFIED means read in code or run in this study; INFERRED means reasoned, not run. Not a production readiness claim. Evidence: [study.json](../../evidence/auth-config-study-2026-10-30/study.json).
+Status: study and proposal when written on 2026-10-30; all phases A0 to A7 are built and committed, see the section Status after A7 below. Labels: VERIFIED means read in code or run in this study; INFERRED means reasoned, not run. Not a production readiness claim. Evidence: [study.json](../../evidence/auth-config-study-2026-10-30/study.json).
 
 ## The question
 
