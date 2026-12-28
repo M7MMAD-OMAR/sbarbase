@@ -8,6 +8,8 @@ Continuity notes for coding agents are in [handoff](handoff/README.md). The chro
 
 Start with the [project goal](../../PROJECT_GOAL.md), [product and portability plan](plans/2026-10-03-product-and-portability-plan.md), [execution method](plans/2026-10-03-gauntlet-execution-method.md), [native placement identity](plans/2026-10-03-native-placement-identity.md) and [scoped evidence ledger](gauntlet-ledger.json). The ledger includes immutable local packet references; those raw packets are not distributed as public evidence. Accepted fragments do not establish complete native placement or production readiness. [Project layout](../reference/project-layout.md) explains the source and documentation structure.
 
+- [Capability registry bindings](CAPABILITY-REGISTRY-BINDINGS.md): what the registry pins by SHA-256, the refresh procedure for a changed bound file and the guard test that fails while a binding is stale.
+
 - [Original configured Cron and HTTP effects](reviews/2026-10-04-native-cron-effects.md): accepted bounded effects, source identity, preservation and cleanup; broader native/recovery/security gates remain open.
 
 - [Streaming backup transport](reviews/2026-10-04-streaming-backup-transport.md): accepted offline transport regressions and atomic-publication limits; historical patched-candidate refusals remain recorded.
@@ -108,6 +110,7 @@ Start with the [project goal](../../PROJECT_GOAL.md), [product and portability p
 - [OPERATOR-NOTIFICATIONS](OPERATOR-NOTIFICATIONS.md): operator events by email or signed webhook (design record; implemented in 0.1.0).
 - [UPSTREAM-UPDATE-POLICY](UPSTREAM-UPDATE-POLICY.md): the binding rules for changing a pinned upstream image.
 - [UPDATE-CHANNEL](UPDATE-CHANNEL.md): signed releases, classification from the diff, console requests, the health-gated confirmation and hold, snapshots and the way back (unit tests and the CI cases on a clean machine; bounded VM rehearsal recorded on 2026-09-26; independent public-server acceptance open).
+- [LOCAL-RELEASE-CHECK](LOCAL-RELEASE-CHECK.md): the one-command source gate for a development machine or a second machine, its opt-in pre-push hook and the single-step version bump, and what a passing run does not prove.
 - [Upgrades without an outage: study](plans/2026-10-23-upgrades-without-outage.md): why every release stops every tenant today, what others do, and the five phases proposed; numbers in it are targets.
 - [HANDOVER](HANDOVER.md): the in-place handover of the console process on by default from 0.8.0 (`SBARBASE_HANDOVER=0` turns it off); unit and two-process tests only.
 - [upgrades-known-limits](upgrades-known-limits.md): every accepted limit of the upgrade work (kept containers, proxy retry, graceful stop, handover, rolling replacement, database window), its consequence and what would close it.
