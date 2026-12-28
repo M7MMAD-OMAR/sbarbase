@@ -49,7 +49,7 @@ floating tag or an unpinned component.
 |---|---|---|---|---|---|
 | Distribution (`db` used by the installation) | `lab/distro-image.lock.json` | public.ecr.aws/supabase/postgres:17.6.1.166 | b3bfedb10741 | project start | probes use the same pin |
 | Stock PostgreSQL (`db` in the component profile) | `lab/images.lock.json` | postgres:17-alpine (17.11) | b0f9560a2de0 | staged 2026-10-16 (A8), live gate pending | used by component-profile fixtures; 18 deferred |
-| Auth | `lab/images.lock.json` | public.ecr.aws/supabase/gotrue:v2.197.0 | 1736a63078f5 | staged 2026-10-16 (A4), live gate pending | GoTrue, environments and the management realm |
+| Auth | `lab/images.lock.json` | public.ecr.aws/supabase/gotrue:v2.200.0 | d802683e5904 | staged 2026-12-28, live gate pending | GoTrue, environments and the management realm |
 | REST | `lab/images.lock.json` | public.ecr.aws/supabase/postgrest:v14.18 | c7cd7e265a85 | staged 2026-10-16 (A1), live gate pending | PostgREST; v16 deferred |
 | Storage | `lab/storage-image.lock.json` | public.ecr.aws/supabase/storage-api:v1.112.8 | 7f7f2b14b0e4 | staged 2026-12-28, live gate pending | tenant-aware; one-way, the way back is a restore |
 | Studio | `lab/studio-image.lock.json` | public.ecr.aws/supabase/studio:2026.10.12-sha-3699278 | 948770ec467f | staged 2026-10-16 (A6), live gate pending | per environment, on demand |
