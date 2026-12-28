@@ -12,3 +12,9 @@ __pycache__/
 
 # The owner's own uptime Worker settings; deploy/uptime-worker/wrangler.example.toml is the template.
 deploy/uptime-worker/wrangler.toml
+
+# Playwright captures and network receipts from the lab/ and website/ browser checks: regenerable output.
+output/
+
+# Local state of the Mimosa security hook: untracked tool state, not part of the product.
+.mimosa/
