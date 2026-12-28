@@ -9,10 +9,10 @@
   "check": "bun test"
  },
  "devDependencies": {
-  "wrangler": "4.135.0"
+  "wrangler": "4.177.0"
  },
  "dependencies": {
   "github-slugger": "2.0.0",
-  "marked": "17.0.6"
+  "marked": "18.4.4"
  }
 }
