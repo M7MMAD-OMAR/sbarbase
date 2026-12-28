@@ -21,7 +21,7 @@
     {
       "id": "storage-images",
       "path": "lab/storage-image.lock.json",
-      "sha256": "cea47aa7f50415097b47ba135db61f9d42b83990377a663f28089d3473973cf9"
+      "sha256": "367c2aac7465ee9560804a9aa3a78247f2347874102f4b6b77183de7345e0ea3"
     },
     {
       "id": "realtime-images",
