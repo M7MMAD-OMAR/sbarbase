@@ -54,7 +54,7 @@ floating tag or an unpinned component.
 | Storage | `lab/storage-image.lock.json` | public.ecr.aws/supabase/storage-api:v1.112.8 | 7f7f2b14b0e4 | staged 2026-12-28, live gate pending | tenant-aware; one-way, the way back is a restore |
 | Studio | `lab/studio-image.lock.json` | public.ecr.aws/supabase/studio:2026.10.12-sha-3699278 | 948770ec467f | staged 2026-10-16 (A6), live gate pending | per environment, on demand |
 | postgres-meta | `lab/studio-image.lock.json` | public.ecr.aws/supabase/postgres-meta:v0.100.0 | 145325b7e39f | staged 2026-10-16 (A6), live gate pending | scoped Studio database access |
-| Realtime | `lab/realtime-image.lock.json` | public.ecr.aws/supabase/realtime:v2.144.0 | d97bf891884e | staged 2026-10-16 (A3), live gate pending | optional per environment |
+| Realtime | `lab/realtime-image.lock.json` | public.ecr.aws/supabase/realtime:v2.190.20 | c03efad6d491 | staged 2026-12-28, live gate pending | optional per environment |
 | Edge Functions | `lab/functions-image.lock.json` | public.ecr.aws/supabase/edge-runtime:v1.77.4 | ad45164b7548 | staged 2026-10-16 (A2), live gate pending | optional per environment |
 
 Keep this table honest. An out-of-date pin table is treated as a bug.

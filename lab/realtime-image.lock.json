@@ -1,7 +1,7 @@
 {
-  "tag": "public.ecr.aws/supabase/realtime:v2.144.0",
-  "id": "sha256:d97bf891884ef035a5068f01e2ea1ce0e9649c21c19ab14a91d70fcfea3b03d4",
+  "tag": "public.ecr.aws/supabase/realtime:v2.190.20",
+  "id": "sha256:c03efad6d4911c7e55aeeb295528371a627a3ae6be88a19144f3ed243650c6bc",
   "digests": [
-    "public.ecr.aws/supabase/realtime@sha256:d97bf891884ef035a5068f01e2ea1ce0e9649c21c19ab14a91d70fcfea3b03d4"
+    "public.ecr.aws/supabase/realtime@sha256:c03efad6d4911c7e55aeeb295528371a627a3ae6be88a19144f3ed243650c6bc"
   ]
 }
