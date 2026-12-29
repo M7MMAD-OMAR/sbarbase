@@ -1,6 +1,6 @@
 # Podman as a container engine, with Docker kept: the migration plan
 
-Recorded 2026-12-29 on the owner's decision of that day: move Sbarbase from Docker to Podman completely, and offer both engines if that can be done without two code paths. This plan states what is true today, what Podman does and does not improve here, how both engines are offered, the phases with their evidence, the agent tracks that execute them and the skills each track uses. Status: phase 2 (admission) is built as source and waits for its checks; nothing under `podman-v1` is proven yet.
+Recorded 2026-12-29 on the owner's decision of that day: move Sbarbase from Docker to Podman completely, and offer both engines if that can be done without two code paths. This plan states what is true today, what Podman does and does not improve here, how both engines are offered, the phases with their evidence, the agent tracks that execute them and the skills each track uses. Status: the admission branch of phase 2 (preflight, `lab/docker_profile.py`, `deploy/compose.sh`, `compose.podman.yaml`) is built as source and waits for its checks; the service unit and the installer detection of phase 2 are not built yet; nothing under `podman-v1` is proven yet.
 
 ## What is true today
 

@@ -30,7 +30,7 @@ The initial candidate is Linux x86_64, a rootful local Docker Engine, a local Un
 | `SBARBASE_DOCKER_DATA_ROOT` | Default `/var/lib/containers/storage`, the Podman graph root; the daemon `DockerRootDir` must equal it |
 | Architecture | Host and daemon accept `x86_64` or `amd64` (Podman reports `amd64`) |
 | Storage driver | The local-v1 list plus `overlay`; the XFS `d_type` evidence check applies to driver `overlay` too |
-| Default runtime | `crun` or `runc` |
+| Default runtime | `crun` or `runc`. Podman reports `oci` in `HostConfig.Runtime` for every container, also for one started with an explicit `--runtime crun` (measured), so under podman-v1 the controller admits its own runtime field as `oci`, `crun` or `runc` and still refuses any other name; the engine's default runtime is the value this contract can check |
 | Version | Podman 5.0 or newer in the same X.Y.Z shape: `ServerVersion` is the Podman version, not a Docker version |
 | Security options | Require a seccomp entry with profile `default` or `builtin`; admit `name=selinux`; refuse every other option, including anything containing `rootless`; `name=cgroupns` is not required |
 | Resource booleans | `MemoryLimit` and `PidsLimit` must be true. Podman enforces swap, CFS period/quota and shares limits through the container cgroup (`cpu.max`, `memory.max`, `memory.swap.max` and `pids.max` all applied, measured) while reporting the `SwapLimit`, `CPUCfsPeriod`, `CPUCfsQuota` and `CPUShares` Info booleans false, so their `false` is accepted; a non-boolean still refuses |

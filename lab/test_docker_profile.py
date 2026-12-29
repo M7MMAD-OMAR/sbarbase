@@ -64,18 +64,23 @@ class ProfileTests(unittest.TestCase):
         info = self.mounts(); info['AppArmorProfile'] = 'custom-policy'
         with self.assertRaises(profile.ProfileError): profile.controller_security(info)
 
-    def test_podman_controller_security_expects_the_disabled_label_and_crun(self):
+    def test_podman_controller_security_expects_the_disabled_label_and_a_measured_runtime(self):
+        # Podman 6.2.1 reports "oci" for every container, also for one started with
+        # an explicit --runtime crun (measured on 2026-12-29 through the Docker API).
         info = self.mounts()
         info['HostConfig']['SecurityOpt'] = ['label=disable']
-        info['HostConfig']['Runtime'] = 'crun'
+        info['HostConfig']['Runtime'] = 'oci'
         profile.controller_security(info, 'podman-v1')
-        info['HostConfig']['Runtime'] = 'runc'
+        for runtime in ('crun', 'runc'):
+            info['HostConfig']['Runtime'] = runtime
+            with self.subTest(runtime=runtime): profile.controller_security(info, 'podman-v1')
+        info['HostConfig']['Runtime'] = 'oci'
         info['AppArmorProfile'] = 'containers-default-0ae1f3e9aac72bd4.container'
         profile.controller_security(info, 'podman-v1')
         for key, value in (('SecurityOpt', None), ('SecurityOpt', []), ('SecurityOpt', ['seccomp=unconfined']),
                            ('SecurityOpt', ['label=disable', 'seccomp=unconfined']),
-                           ('Runtime', 'runsc'), ('CapAdd', ['SYS_ADMIN']), ('NetworkMode', 'bridge'),
-                           ('CgroupnsMode', 'private')):
+                           ('Runtime', 'runsc'), ('Runtime', 'kata-qemu'), ('Runtime', ''), ('CapAdd', ['SYS_ADMIN']),
+                           ('NetworkMode', 'bridge'), ('CgroupnsMode', 'private')):
             with self.subTest(key=key):
                 broken = self.mounts(); broken['HostConfig']['SecurityOpt'] = ['label=disable']
                 broken['HostConfig'][key] = value

@@ -140,8 +140,12 @@ def controller_security(info, profile_name=None):
     if profile_name == 'podman-v1':
         # The label=disable option is what lets the controller reach the Podman
         # socket on SELinux hosts; compose.podman.yaml pins it.
+        # Podman reports "oci" in HostConfig.Runtime for every container, also for
+        # one started with an explicit --runtime crun (measured on Podman 6.2.1), so
+        # this field cannot name the runtime here: the engine's default runtime,
+        # crun or runc, is what the capability script admits under podman-v1.
         apparmor = info.get('AppArmorProfile')
-        if (host.get('SecurityOpt') != ['label=disable'] or host.get('Runtime') not in ('crun', 'runc')
+        if (host.get('SecurityOpt') != ['label=disable'] or host.get('Runtime') not in ('oci', 'crun', 'runc')
                 or not (apparmor in ('', 'docker-default')
                         or isinstance(apparmor, str) and apparmor.startswith('containers-default-'))):
             raise ProfileError('controller_security_profile_unvalidated')

@@ -56,7 +56,7 @@ canonical() {
     [ "$resolved" != / ] || refuse invalid_absolute_path 'A configured path resolves to the filesystem root' 'Declare a dedicated existing directory or socket'
     printf '%s\n' "$resolved"
 }
-case "${SBARBASE_DOCKER_PROFILE-local-v1}" in ''|local-v1) profile=local-v1 ;; podman-v1) profile=podman-v1 ;; *) refuse unknown_docker_profile 'Only local-v1 has a candidate contract' 'Select local-v1 or obtain evidence for another profile' ;; esac
+case "${SBARBASE_DOCKER_PROFILE-local-v1}" in ''|local-v1) profile=local-v1 ;; podman-v1) profile=podman-v1 ;; *) refuse unknown_docker_profile 'Only local-v1 and podman-v1 are declared engine profiles' 'Select local-v1 or podman-v1, or obtain evidence for another profile' ;; esac
 case "${SBARBASE_CONTAINER-}" in ''|1) ;; *) refuse invalid_container_marker 'The controller marker is invalid' 'Use the declared host or controller environment' ;; esac
 for value in "${DOCKER_CONTEXT-}" "${DOCKER_TLS-}" "${DOCKER_TLS_VERIFY-}" "${DOCKER_CERT_PATH-}" "${DOCKER_API_VERSION-}"; do
     [ -z "$value" ] || refuse docker_endpoint_override 'Docker context, TLS or API overrides conflict with local admission' 'Unset overrides and explicitly select the declared local socket'
