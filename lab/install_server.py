@@ -818,11 +818,6 @@ def supervise(apply=False,service_user='sbarbase',home=None,bun_dir=None,evidenc
     docker_profile.require_supported()
     profile=docker_profile.from_environment()
     socket_group=socket_group_for(profile)
-    if profile.profile=='podman-v1':
-        # Before anything: the Podman socket handoff is an operator prerequisite this
-        # installer only checks (read-only) and prints the way back for. It never
-        # edits the socket unit and never changes group membership.
-        podman_socket_prerequisites(profile,service_user,socket_group)
     home=home or Path('/home')/service_user
     if bun_dir is None:
         found=shutil.which('bun')
@@ -830,6 +825,13 @@ def supervise(apply=False,service_user='sbarbase',home=None,bun_dir=None,evidenc
             raise SystemExit('bun is not on PATH: pass --bun-dir with the directory holding it '
                              '(a service does not inherit your shell PATH)')
         bun_dir=str(Path(found).parent)
+    if profile.profile=='podman-v1':
+        # Before anything: the Podman socket handoff is an operator prerequisite this
+        # installer only checks (read-only) and prints the way back for. It never
+        # edits the socket unit and never changes group membership. The account is
+        # validated first: the guidance prints its name inside an operator command.
+        validate_service_identity(service_user,home,bun_dir)
+        podman_socket_prerequisites(profile,service_user,socket_group)
     rendered=rendered_unit(ROOT,home,service_user,bun_dir,profile=profile,socket_group=socket_group)
     temporary=ROOT/'.lab'/'rendered-sbarbase.service'
     temporary.parent.mkdir(parents=True,exist_ok=True)

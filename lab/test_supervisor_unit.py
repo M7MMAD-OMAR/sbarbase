@@ -476,6 +476,22 @@ class PodmanSuperviseTests(IsolatedHostCase):
                 install_server.supervise(apply=False,evidence_path=self.evidence_path())
             verify.assert_not_called()
 
+    def test_an_account_that_is_not_a_plain_name_refuses_before_the_podman_checks(self):
+        # The socket guidance prints the account inside an operator command: a name that
+        # could carry another line refuses first, and no socket check runs for it.
+        target=self.evidence_path()
+        with patch.dict(os.environ,{'SBARBASE_DOCKER_PROFILE':'podman-v1'}), \
+             patch.object(install_server.shutil,'which',return_value='/usr/local/bin/bun'), \
+             patch.object(install_server,'podman_socket_prerequisites') as prerequisites, \
+             patch.object(install_server,'run') as verify:
+            for name in ('sbarbase\necho INJECTED','ops user','ops;id'):
+                with self.subTest(name=name), self.assertRaises(SystemExit) as raised:
+                    install_server.supervise(apply=False,service_user=name,evidence_path=target)
+                self.assertIn('--service-user must be a plain account name',str(raised.exception))
+            prerequisites.assert_not_called()
+            verify.assert_not_called()
+        self.assertFalse(target.exists())
+
     def test_local_v1_supervise_never_runs_the_podman_checks(self):
         target=self.evidence_path()
         with patch.object(install_server,'podman_socket_prerequisites') as prerequisites, \
