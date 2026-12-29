@@ -1,0 +1,82 @@
+podman version: podman version 6.2.1 | systemd: systemd 262 (262.1-1.fc45)
+== podman.socket: enabled=enabled active=active
+# /usr/lib/systemd/system/podman.socket
+[Unit]
+Description=Podman API Socket
+Documentation=man:podman-system-service(1)
+[Socket]
+ListenStream=%t/podman/podman.sock
+SocketMode=0660
+DirectoryMode=0700
+[Install]
+WantedBy=sockets.target
+== podman.service: enabled=disabled active=inactive
+# /usr/lib/systemd/system/podman.service
+[Unit]
+Description=Podman API Service
+Requires=podman.socket
+After=podman.socket
+Documentation=man:podman-system-service(1)
+StartLimitIntervalSec=0
+[Service]
+Delegate=true
+Type=exec
+KillMode=process
+Environment=LOGGING="--log-level=info"
+ExecStart=/usr/bin/podman $LOGGING system service
+[Install]
+WantedBy=default.target
+# See https://fedoraproject.org/wiki/Changes/Shorter_Shutdown_Timer.
+#
+# the time allotted. This will cause the service to be terminated with SIGABRT
+# and a coredump to be generated.
+#
+# To undo this configuration change, create a mask file:
+#   sudo mkdir -p /etc/systemd/system/service.d
+#   sudo ln -sv /dev/null /etc/systemd/system/service.d/10-timeout-abort.conf
+[Service]
+TimeoutStopFailureMode=abort
+== podman-restart.service: enabled=disabled active=inactive
+# /usr/lib/systemd/system/podman-restart.service
+[Unit]
+Description=Podman Start All Containers With Restart Policy Set To Always Or Unless-Stopped
+Documentation=man:podman-start(1)
+StartLimitIntervalSec=0
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=true
+Environment=LOGGING="--log-level=info"
+ExecStart=/usr/bin/podman $LOGGING start --all --filter should-start-on-boot=true
+ExecStop=/usr/bin/podman  $LOGGING stop --service --all
+[Install]
+WantedBy=default.target
+# See https://fedoraproject.org/wiki/Changes/Shorter_Shutdown_Timer.
+#
+# the time allotted. This will cause the service to be terminated with SIGABRT
+# and a coredump to be generated.
+#
+# To undo this configuration change, create a mask file:
+#   sudo mkdir -p /etc/systemd/system/service.d
+#   sudo ln -sv /dev/null /etc/systemd/system/service.d/10-timeout-abort.conf
+[Service]
+TimeoutStopFailureMode=abort
+== paths
+755 root:root /var/lib/containers
+755 root:root /var/lib/containers/storage
+700 root:root /run/podman
+socket as the non-root user: stat: cannot statx '/run/podman/podman.sock': Permission denied
+socket as root: socket 660 root:root /run/podman/podman.sock
+non-root user: <user> uid=1000 groups=<user> wheel kvm docker
+non-root docker info through the socket: Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.
+OS: linux/amd64
+buildOrigin: Fedora Project
+provider: qemu
+version: 6.2.1
+
+Cannot
+== drop-in directory state
+ls: cannot access '/etc/systemd/system/podman.socket.d': No such file or directory
+ls: cannot access '/etc/systemd/system/podman.service.d': No such file or directory
+end of probes

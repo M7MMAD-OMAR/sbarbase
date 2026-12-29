@@ -1,16 +1,25 @@
-import {createClient} from '@supabase/supabase-js';
+import {AuthClient} from '@supabase/auth-js';
 import {useEffect,useState} from 'react';
 import {classifyStatus,type Outcome,type UpdateSettings,type UpdatesView} from './releases';
 import {createSessionStorage,SESSION_STORAGE_KEY} from './session-storage';
-export const auth=createClient(location.origin+'/management','sb_publishable_sbarbase_local_management',{
- auth:{persistSession:true,storage:createSessionStorage(),storageKey:SESSION_STORAGE_KEY,autoRefreshToken:true,detectSessionInUrl:false}});
+/** The console's GoTrue client, built directly on @supabase/auth-js instead of through
+ * supabase-js: the console uses no postgrest, storage, realtime or functions client, and
+ * they made up most of the bundle. The options are the ones supabase-js passed for the
+ * same Supabase URL: the GoTrue URL under /management (the trailing slash is what
+ * supabase-js's ensureTrailingSlash gave its URL resolution), the publishable key as the
+ * apikey and the unauthenticated bearer of every request, and the console's session storage.
+ * tests/auth-client-parity.test.ts pins that the requests stay what supabase-js sent. */
+export const auth=new AuthClient({
+ url:new URL('auth/v1',location.origin+'/management/').href,
+ headers:{Authorization:'Bearer sb_publishable_sbarbase_local_management',apikey:'sb_publishable_sbarbase_local_management'},
+ storageKey:SESSION_STORAGE_KEY,autoRefreshToken:true,persistSession:true,storage:createSessionStorage(),detectSessionInUrl:false});
 export type Organization={id:string;name:string;role:'owner'|'admin'|'viewer'};
 export type Project={id:string;name:string};
 export type Environment=Project&{state?:string|null;failure?:'capacity_exceeded'|'runtime_failed'|null};
 export type Api=(path:string,method?:string,body?:unknown,signal?:AbortSignal)=>Promise<any>;
 export type MfaPolicy={mfa_required:boolean;epoch:number;needs_mfa:boolean;authorized:boolean;can_manage_policy:boolean};
 export async function managementPolicy(required?:boolean,signal?:AbortSignal):Promise<MfaPolicy> {
- const {data}=await auth.auth.getSession();
+ const {data}=await auth.getSession();
  const response=await fetch('/management/auth/v1/policy',{method:required===undefined?'GET':'PATCH',signal,
   headers:{apikey:'sb_publishable_sbarbase_local_management',authorization:'Bearer '+data.session?.access_token,
    ...(required===undefined?{}:{'content-type':'application/json'})},...(required===undefined?{}:{body:JSON.stringify({mfa_required:required})})});
@@ -48,16 +57,16 @@ async function exchange(token:string,path:string,method:string,body:unknown,sign
   // The access token lasts an hour and a sleeping or background tab can miss its refresh, so a 401 usually means
   // "expired", not "signed out". Signing out here would delete the still valid session on the server.
   // Refresh once, retry, and sign out only when the refresh itself is refused.
-  const {data}=await auth.auth.refreshSession().catch(()=>({data:{session:null}}));
+  const {data}=await auth.refreshSession().catch(()=>({data:{session:null}}));
   if(data.session?.access_token&&data.session.access_token!==token){
    try{response=await send(data.session.access_token);}
    catch(error){if(signal?.aborted)throw error;throw new Error('Unable to reach the server. Check your connection and try again.');}
   }
-  if(response.status===401){void auth.auth.signOut({scope:'local'});throw new Error('Your session expired. Sign in again.');}
+  if(response.status===401){void auth.signOut({scope:'local'});throw new Error('Your session expired. Sign in again.');}
  }
  if(response.status===403){
   const denied=await response.clone().json().catch(()=>null) as {code?:string}|null;
-  if(denied?.code==='mfa_required'){void auth.auth.signOut({scope:'local'});throw new Error('Verify your authenticator again. Sign in to continue.');}
+  if(denied?.code==='mfa_required'){void auth.signOut({scope:'local'});throw new Error('Verify your authenticator again. Sign in to continue.');}
  }
  return response;
 }
@@ -127,4 +136,22 @@ export function updatesApi(token:()=>string):UpdatesApi{
   apply:async(version,acknowledged)=>{await send('/apply','POST',acknowledged?{version,acknowledged:true}:{version});},
   rollback:async()=>{await send('/rollback','POST');},
   saveSettings:async settings=>((await send('/settings','PUT',settings)) as {data:UpdateSettings}).data};
+}
+/** The Telegram notification channel's status, as the console's notifications page shows it. */
+export type TelegramStatus={state:'off'|'pending'|'linked';bot?:string;tokenHint?:string;chat?:string;link?:string;expiresAt?:number};
+/** The installation's Telegram routes. They keep their own messages: a refusal from the server
+ * says what to do next (a wrong token, no Start yet), which the console's generic messages
+ * would hide. The token is read on each call so a refresh during a long restart is picked up. */
+export function telegramClient(token:()=>string){
+ return async(path:string,method:string,body?:unknown):Promise<{data:TelegramStatus;owner:boolean}>=>{
+  let response:Response;
+  try{response=await fetch('/management/v1/notifications/telegram'+path,{method,headers:{authorization:'Bearer '+token(),
+   ...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(20000)});}
+  catch{throw new Error('Unable to reach the server. Check your connection and try again.');}
+  const value=await response.json().catch(()=>undefined) as {data?:TelegramStatus;owner?:boolean;message?:string}|undefined;
+  if(response.ok&&value?.data)return {data:value.data,owner:value.owner===true};
+  if(response.status===401)throw new Error('Your session expired. Sign in again.');
+  if(response.status===403)throw new Error('Only an owner of this installation can change notifications.');
+  throw new Error(value?.message||'The request failed. Refresh and try again.');
+ };
 }

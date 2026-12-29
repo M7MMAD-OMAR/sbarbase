@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Phase 1 probes, third pass: enforcement, SELinux and the current preflight's answer on Podman.
+# Measures only on the rootful engine (it carries no container of any other project).
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+mkdir -p "$W"
+SOCK=/run/podman/podman.sock
+DIG=docker.io/library/docker:29-cli@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+MIRROR=/home/<user>/R/Projects/P/sbarbase
+d() { sudo env -i PATH="$PATH" LC_ALL=C timeout 20 "$W/docker-cli" --host "unix://$SOCK" "$@"; }
+
+echo "== pull the CLI image into the rootful storage =="
+sudo podman pull --quiet "$DIG" 2>&1 | tail -n 1 | cut -c1-90
+
+echo; echo "== enforcement: one rootful container with limits through the Docker API =="
+sudo podman rm -f sbr-probe-limits >/dev/null 2>&1
+cid=$(d run -d --pull=never --name sbr-probe-limits --label io.sbarbase.owner=probe --network none --cpus 1.5 --memory 512m --memory-swap 768m --pids-limit 100 --cpu-shares 512 --blkio-weight 250 "$DIG" sleep 120 2>&1 | tail -n 1)
+echo "run exit=$? id=${cid:0:16}"
+if [ ${#cid} -gt 30 ]; then
+  pid=$(d inspect --format '{{.State.Pid}}' "$cid" 2>/dev/null | tr -d '"'); echo "host pid=$pid"
+  d inspect --format 'CgroupnsMode={{.HostConfig.CgroupnsMode}} CgroupParent={{.HostConfig.CgroupParent}} Memory={{.HostConfig.Memory}} MemorySwap={{.HostConfig.MemorySwap}} NanoCpus={{.HostConfig.NanoCpus}} CpuShares={{.HostConfig.CpuShares}} PidsLimit={{.HostConfig.PidsLimit}} BlkioWeight={{.HostConfig.BlkioWeight}} NetworkMode={{.HostConfig.NetworkMode}} RestartPolicy={{.HostConfig.RestartPolicy.Name}} Privileged={{.HostConfig.Privileged}} SecurityOpt={{.HostConfig.SecurityOpt}} Labels={{.Config.Labels}}' "$cid" 2>&1 | cut -c1-520
+  cg=$(cut -d: -f3 /proc/$pid/cgroup 2>/dev/null | head -n 1); echo "cgroup path: $cg"
+  if [ -n "$cg" ]; then
+    for f in cpu.max cpu.weight memory.max memory.swap.max pids.max io.max io.weight io.bfq.weight; do
+      printf '  %s = %s\n' "$f" "$(sudo cat /sys/fs/cgroup$cg/$f 2>&1 | tr '\n' ' ' | cut -c1-160)"
+    done
+  fi
+  d rm -f "$cid" >/dev/null 2>&1; echo "removed"
+fi
+
+echo; echo "== inspect fields: image identity =="
+iid=$(d images --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' 2>/dev/null | head -n 1); echo "docker images: $iid"
+sudo podman images --format '{{.ID}} {{.Digest}} {{.Repository}}@{{.Digest}}' | grep docker | head -n 2 | cut -c1-200
+d image inspect "$DIG" --format 'Id={{.Id}} RepoDigests={{.RepoDigests}} Os={{.Os}} Architecture={{.Architecture}} Created={{.Created}}' 2>&1 | cut -c1-300
+
+echo; echo "== SELinux: a container reading the socket and writing the checkout =="
+tmp=$(mktemp -d /tmp/sbr-probe-XXXXXX); echo "hello" > "$tmp/f"; sudo chmod 777 "$tmp"
+for mount in "-v $SOCK:/var/run/docker.sock" "-v $SOCK:/var/run/docker.sock:Z" "-v $SOCK:/var/run/docker.sock:ro,Z"; do
+  out=$(sudo timeout 30 podman run --rm --pull=never $mount "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+  echo "socket [$mount]: $out" | cut -c1-180
+done
+out=$(sudo timeout 30 podman run --rm --pull=never --security-opt label=disable -v "$SOCK:/var/run/docker.sock" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+echo "socket [label=disable]: $out" | cut -c1-180
+echo "socket label now: $(sudo ls -Z "$SOCK" | awk '{print $1}')"
+for mount in "-v $tmp:/work" "-v $tmp:/work:Z" "-v $tmp:/work:ro,Z"; do
+  out=$(sudo timeout 30 podman run --rm --pull=never $mount "$DIG" sh -c 'cat /work/f >/dev/null 2>&1 && echo read=ok || echo read=denied; echo x >> /work/w 2>/dev/null && echo write=ok || echo write=denied' 2>&1 | tr '\n' ' ')
+  echo "checkout dir [$mount]: $out" | cut -c1-180
+done
+out=$(sudo timeout 30 podman run --rm --pull=none --network host --cgroupns host "$DIG" sh -c 'echo net=host-ok; cat /proc/1/cgroup | head -n 1' 2>&1 | tr '\n' ' ')
+echo "network host + cgroupns host: $out" | cut -c1-200
+sudo rm -rf "$tmp"
+
+echo; echo "== what the current host preflight answers on this engine =="
+cd "$MIRROR" 2>/dev/null && sudo env PATH="$PATH" SBARBASE_ROOT="$MIRROR" SBARBASE_DOCKER_SOCKET="$SOCK" SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage sh deploy/host-preflight.sh 2>&1 | tail -n 2 | cut -c1-260
+echo "--- with the profile set to the planned name:"
+cd "$MIRROR" 2>/dev/null && sudo env PATH="$PATH" SBARBASE_ROOT="$MIRROR" SBARBASE_DOCKER_PROFILE=podman-v1 SBARBASE_DOCKER_SOCKET="$SOCK" SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage sh deploy/host-preflight.sh 2>&1 | tail -n 2 | cut -c1-260
+
+echo; echo "== compose on this host =="
+echo "podman-compose: $(podman-compose version 2>&1 | head -n 1)"
+cd "$MIRROR" 2>/dev/null && sudo env PATH="$PATH" SBARBASE_ROOT="$MIRROR" COMPOSE_PROJECT_NAME=sbrprobe SBARBASE_DOCKER_SOCKET="$SOCK" SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage podman compose --env-file /dev/null -f "$MIRROR/compose.yaml" config 2>&1 | head -n 45 | cut -c1-200
+echo "config exit=$?"
+echo "end of probes"

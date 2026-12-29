@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Phase 1 probes of the Podman engine plan (docs/engineering/plans/2026-12-29-podman-engine-plan.md).
+# Measure what Podman answers to the host preflight's queries. Changes nothing on the host
+# except enabling the rootful API socket, which podman.socket provides for exactly this use.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+mkdir -p "$W"
+SOCK=/run/podman/podman.sock
+DIG=docker.io/library/docker:29-cli@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+FORMAT='{{.OSType}}{{println}}{{.Architecture}}{{println}}{{.OperatingSystem}}{{println}}{{.Name}}{{println}}{{.ID}}{{println}}{{.DockerRootDir}}{{println}}{{.CgroupVersion}}{{println}}{{.CgroupDriver}}{{println}}{{.Driver}}{{println}}{{range .SecurityOptions}}{{printf "%s|" .}}{{end}}{{println}}{{.MemoryLimit}}{{println}}{{.SwapLimit}}{{println}}{{.CPUCfsPeriod}}{{println}}{{.CPUCfsQuota}}{{println}}{{.CPUShares}}{{println}}{{.PidsLimit}}{{println}}{{range .DriverStatus}}{{index . 0}}={{index . 1}}{{printf "|"}}{{end}}{{println}}{{.ServerVersion}}{{println}}{{.DefaultRuntime}}{{println}}SBARBASE-PREFLIGHT-V1'
+
+echo "== host =="
+echo "kernel $(uname -r) $(uname -m) | $(. /etc/os-release; echo "$PRETTY_NAME") | selinux=$(getenforce 2>/dev/null || echo none)"
+echo "cgroup.controllers: $(cat /sys/fs/cgroup/cgroup.controllers)"
+echo "hostname: $(uname -n)"
+
+echo; echo "== podman =="
+podman --version
+podman info --format 'graphRoot={{.Store.GraphRoot}} runroot={{.Store.RunRoot}} driver={{.Store.Driver}} cgroupVersion={{.Host.CgroupVersion}} cgroupManager={{.Host.CgroupManager}} runtime={{.Host.OCIRuntime.Name}}/{{.Host.OCIRuntime.Path}} rootless={{.Host.Security.Rootless}}'
+echo "podman.socket: enabled=$(systemctl is-enabled podman.socket 2>&1) active=$(systemctl is-active podman.socket 2>&1)"
+echo "podman-restart.service: enabled=$(systemctl is-enabled podman-restart.service 2>&1) active=$(systemctl is-active podman-restart.service 2>&1)"
+if [ ! -S "$SOCK" ]; then
+  echo "enabling the rootful API socket"
+  sudo systemctl enable --now podman.socket 2>&1 | tail -n 2
+  sleep 1
+fi
+ls -lZ "$SOCK" 2>&1
+echo "podman-docker shim: $(readlink -f "$(command -v docker)" 2>&1)"
+echo "compose providers: docker-compose=$(command -v docker-compose || echo none) podman-compose=$(command -v podman-compose || echo none)"
+echo "podman compose version: $(podman compose version 2>&1 | head -n 2 | tr '\n' ' ')"
+
+echo; echo "== API through the socket (raw JSON, the 19 fields the preflight reads) =="
+code=$(curl -s -o "$W/info.json" -w '%{http_code}' --unix-socket "$SOCK" http://d/v1.42/info)
+echo "GET /v1.42/info -> HTTP $code, $(wc -c < "$W/info.json") bytes"
+python3 - "$W/info.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:
+    print('not JSON:', e); sys.exit(0)
+keys = ['OSType','Architecture','OperatingSystem','Name','ID','DockerRootDir','CgroupVersion','CgroupDriver','Driver',
+        'SecurityOptions','MemoryLimit','SwapLimit','CPUCfsPeriod','CPUCfsQuota','CPUShares','CPUCFSQuota','PidsLimit',
+        'DriverStatus','ServerVersion','ServerVersion','DefaultRuntime','ApiVersion','MinAPIVersion','Version','KernelVersion','OperatingSystem']
+for k in keys:
+    if k in d:
+        v = d[k]
+        print(f'{k} = {json.dumps(v)[:300]}')
+print('top-level keys:', len(d))
+PY
+curl -s --unix-socket "$SOCK" http://d/v1.42/version | python3 -c 'import json,sys; d=json.load(sys.stdin); print("API Version:", d.get("Version"), "ApiVersion:", d.get("ApiVersion"), "MinAPIVersion:", d.get("MinAPIVersion"), "Os/Arch:", d.get("Os"), d.get("Arch")); print("Components:", [(c.get("Name"), c.get("Version")) for c in d.get("Components", [])][:4])'
+
+echo; echo "== the real docker:29-cli against the Podman socket =="
+if [ ! -x "$W/docker-cli" ]; then
+  cid=$(podman create --pull=always "$DIG" 2>"$W/pull.err") && podman cp "$cid:/usr/local/bin/docker" "$W/docker-cli" 2>&1 | tail -n 1; podman rm "$cid" >/dev/null 2>&1
+  chmod +x "$W/docker-cli" 2>/dev/null
+fi
+if [ -x "$W/docker-cli" ]; then
+  echo "docker-cli version: $("$W/docker-cli" --version 2>&1)"
+  echo "--- host process, 20-field format:"
+  env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" info --format "$FORMAT" > "$W/fmt-cli-host.txt" 2>"$W/fmt-cli-host.err"; echo "exit=$?"
+  cat -n "$W/fmt-cli-host.txt" | cut -c1-260; head -c 400 "$W/fmt-cli-host.err"
+  echo "--- host process, version:"
+  env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" version --format 'client={{.Client.Version}} server={{.Server.Version}} api={{.Server.APIVersion}} min={{.Server.MinAPIVersion}} os/arch={{.Server.Os}}/{{.Server.Arch}}' 2>&1 | head -n 3
+  echo "--- host process, compose:"
+  env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" compose version --short 2>&1 | head -n 2
+else
+  echo "docker-cli not available"; cat "$W/pull.err" 2>/dev/null | tail -n 3
+fi
+
+echo; echo "== the podman-docker shim with the same query =="
+env -i PATH="$PATH" LC_ALL=C timeout 15 docker --host "unix://$SOCK" info --format "$FORMAT" > "$W/fmt-shim.txt" 2>"$W/fmt-shim.err"; echo "exit=$?"
+cat -n "$W/fmt-shim.txt" | cut -c1-260; head -c 400 "$W/fmt-shim.err"
+echo "--- shim, plain info (its own fields):"
+podman info --format 'security={{.Host.Security}} | selinux={{.Host.SELinux}} | apparmor={{.Host.AppArmor}} | cgroupControllers={{.Host.CgroupControllers}} | runtime={{.Host.OCIRuntime.Name}}' 2>&1 | cut -c1-600
+
+echo; echo "== SELinux: a container reading the socket =="
+if [ -x "$W/docker-cli" ]; then
+  for opt in "" "--security-opt label=disable"; do
+    out=$(timeout 20 podman run --rm $opt -v "$SOCK:/var/run/docker.sock:ro" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+    echo "mount without label option, run with [$opt]: $out"
+  done
+  out=$(timeout 20 podman run --rm -v "$SOCK:/var/run/docker.sock:Z" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+  echo "mount with :Z: $out"
+fi
+echo "label of the socket now: $(ls -Z "$SOCK" 2>&1 | awk '{print $1}')"
+
+echo; echo "== storage root and its mount =="
+root=$(podman info --format '{{.Store.GraphRoot}}')
+echo "graph root: $root"; findmnt -n -T "$root" -o SOURCE,FSTYPE,OPTIONS | cut -c1-200
+
+echo; echo "== containers already running on this engine (names only) =="
+podman ps --format '{{.Names}}' | head -n 40 | tr '\n' ' '; echo
+echo "count: $(podman ps -q | wc -l)"
+
+echo; echo "== images cached that the project pins =="
+podman images --format '{{.Repository}}:{{.Tag}}' | grep -E 'public.ecr.aws/supabase|docker.io/library/(docker|ubuntu)|oven/bun' | head -n 20
+echo "end of probes"

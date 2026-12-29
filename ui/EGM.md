@@ -74,7 +74,7 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 
 ### Sign-in, invitations and MFA
 
-- [ui/Login.tsx:Login] Password sign-in via auth.auth.signInWithPassword with client-side validation.
+- [ui/Login.tsx:Login] Password sign-in via auth.signInWithPassword with client-side validation.
 - [ui/Invite.tsx:inviteToken, AcceptInvitation, JoinInvitation] Reads the invitation token from a location.hash of the form #invite=<43 chars>; account creation from an invite: redeem token and password, then password sign-in; confirmation dialog that joins an organization while signed in with an invite link open.
 - [ui/Mfa.tsx:MfaGate, MfaSettings] Full screen TOTP gate: lists factors, verifies a code or enrolls via Supabase Auth MFA; account security page: add and remove authenticators, change the installation MFA policy.
 - [ui/mfa-state.ts:sessionHasMfa, consoleAccess, mfaError] Decodes the JWT payload and reports aal==='aal2'; true only for a session whose token shows native MFA; maps an MFA error status or code to a sentence.
@@ -82,7 +82,8 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 
 ### Notifications and updates
 
-- [ui/Notifications.tsx:TelegramStatus, telegramClient, TelegramClient, Notifications] Telegram channel status type (state 'off'|'pending'|'linked' with optional bot, tokenHint, chat, link, expiresAt); factory taking a token getter and returning a client over /management/v1/notifications/telegram; the client type alias; component rendering the Telegram connect, pending link, linked, disconnect and test-message flows.
+- [ui/api.ts:TelegramStatus, telegramClient] Telegram channel status type (state 'off'|'pending'|'linked' with optional bot, tokenHint, chat, link, expiresAt); factory taking a token getter and returning a client over /management/v1/notifications/telegram.
+- [ui/Notifications.tsx:TelegramClient, Notifications] The client type alias of telegramClient; component rendering the Telegram connect, pending link, linked, disconnect and test-message flows.
 - [ui/releases.ts:UpdateClass, UpdateSettings, UpdatePhase, UpdateRecord, UpdateRequest, AvailableRelease, NewestRelease, ServerZone, InstallVerdict, UpdatesView, ClockTime, Outcome, Watch, PollEvent, Stage, Banner] Update domain types: classes 'safe'|'attended'|'rebuild'|'manual'; settings {check, automatic, window:{start, end}}; phases applied, confirmed, rolling_back, rolled_back, rollback_failed, failed; upgrade records (phase, from, to, version?, startedAt, finishedAt?, automatic, failure?, trigger?) and route requests {kind, version?, state, requestedAt, detail?}; the available release (version, tag, commit, class, signed, reasons, notes {en, ar}, changes) and the newest release the check passed over; server clock zone {name, offset}; install verdict {possible, reason, acknowledgement}; the view mirroring GET /management/v1/updates; twelve hour clock {hour, minute, period}; outcome 'ok'|'restarting'|'forbidden'|'refused'|'failed'; watch progress state and poll events; progress stages; banner union (available, newest, confirmed, rolled_back, rollback_failed) with dismissal keys.
 - [ui/releases.ts:UPGRADES_GUIDE, BACKUP_GUIDE, CLASS_WORDS, ACKNOWLEDGEMENT, POLL_MS, MAX_BACKOFF_MS, STAGE_TEXT] Constants: upgrades guide and backup and restore guide URLs; per-class label, status phrase and explanation, always text so the class never depends on colour alone; the sentence an operator must accept before an attended release is sent; watch poll 2000 ms and backoff cap 15000 ms; one sentence per stage for the progress view.
 - [ui/releases.ts:availableText, newestText, checkedText, releaseNotes, banners, readDismissed, dismiss, installable, installState, openRequest, watchStage] View functions: banner text for an available release and for a newer release this installation cannot install; the status line after a check (failure, an available release, skipped only, nothing newer); release notes in the reader's language, falling back to English; the operator's banners, most urgent first, filtered by dismissed keys; dismissed banner keys read from a Storage-like backend, empty when absent or unparseable; dismiss adds a key, keeps the last 20, persists; installable only for the safe and attended classes; install enabled only on the server's verdict with its reason; the open 'apply' or 'rollback' request, else undefined; the stage of a watch.
@@ -213,8 +214,8 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 - [ui/ServerCapacity.tsx:ServerCapacity] Clear build cache is disabled while working or an action is busy, when a previous clear is recorded (beforeClear), or when reclaimableBytes is 0; a confirm dialog guards the POST.
 - [ui/ServerHealth.tsx:ServerHealth] The health snapshot is cached for five seconds and refreshed manually; counters may be host-wide and do not report container limits.
 - [ui/ServerHealth.tsx:bytes] Null renders 'Unavailable'; bytes display as one decimal GiB at or above 1 GiB, else whole MiB.
-- [ui/Notifications.tsx:telegramClient] Requests abort after 20000 ms; network errors become 'Unable to reach the server'; 401 says the session expired; 403 says only an owner may change notifications.
-- [ui/Notifications.tsx:telegramClient] A call succeeds only when the response is ok and body.data exists; owner is true only when body.owner===true.
+- [ui/api.ts:telegramClient] Requests abort after 20000 ms; network errors become 'Unable to reach the server'; 401 says the session expired; 403 says only an owner may change notifications.
+- [ui/api.ts:telegramClient] A call succeeds only when the response is ok and body.data exists; owner is true only when body.owner===true.
 - [ui/Notifications.tsx:Notifications] Test message, confirm link, cancel and disconnect render only for an owner; disconnect requires window.confirm and warns the bot token is forgotten.
 - [ui/Notifications.tsx:Notifications] In pending state the Telegram link works once and expires after 30 minutes; only the chat that opens it is connected.
 - [ui/Notifications.tsx:Notifications] Connect requires a non-empty trimmed token, sends it once by PUT then clears the field; only the stored token's ending is displayed.
@@ -304,10 +305,10 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 - [ui/Studio.tsx:StudioSection] Opens a tab with window.open(url,'_blank','noopener'), sets opener=null, rewrites its location, title and body text, closes it on cancel, failure or unmount.
 - [ui/Studio.tsx:StartSteps] setInterval ticking every 1 s to update the elapsed seconds display; cleared on unmount.
 - [ui/Invite.tsx:redeem] POST of /management/invitations/redeem with optional bearer; history.replaceState removes the invite hash; password sign-in after account creation.
-- [ui/Login.tsx:Login] auth.auth.signInWithPassword with the entered email and password.
+- [ui/Login.tsx:Login] auth.signInWithPassword with the entered email and password.
 - [ui/Mfa.tsx:Authenticator] Supabase Auth MFA calls: listFactors, mfa.enroll, challengeAndVerify and unenroll.
 - [ui/Mfa.tsx:MfaSettings] managementPolicy PATCH changes the installation policy then signs out; refreshSession after unenrolling a factor.
-- [ui/Notifications.tsx:telegramClient] fetch to /management/v1/notifications/telegram with a Bearer token and optional JSON body; GET load, PUT connect, POST /test, POST /link, DELETE disconnect; 20 second timeout.
+- [ui/api.ts:telegramClient] fetch to /management/v1/notifications/telegram with a Bearer token and optional JSON body; GET load, PUT connect, POST /test, POST /link, DELETE disconnect; 20 second timeout.
 - [ui/Notifications.tsx:Notifications] window.confirm before disconnect; opens the pending Telegram link in a new tab with noopener.
 - [ui/releases.ts:readDismissed] Reads and writes browser storage key 'sbarbase.updates.dismissed' through the injected KeyStore as JSON; failures swallowed.
 - [ui/ServerCapacity.tsx:ServerCapacity] GET /server/capacity on mount and refresh; POST /server/build-cache after confirm; a 3 second refresh timer while an action is busy.

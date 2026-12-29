@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Phase 1, real run: the branch's host preflight against the rootful Podman engine, with the
+# real docker:29-cli and the Compose v5 plugin (release asset, checksum verified). Each command's
+# output is captured in order so stderr and stdout cannot interleave.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+V=v5.8.1
+mkdir -p "$W/bin"
+sudo mkdir -p /usr/local/lib/docker/cli-plugins
+if [ ! -x /usr/local/lib/docker/cli-plugins/docker-compose ]; then
+  cd "$W"
+  curl -fsSL -o docker-compose "https://github.com/docker/compose/releases/download/$V/docker-compose-linux-x86_64" && \
+  curl -fsSL -o docker-compose.sha256 "https://github.com/docker/compose/releases/download/$V/docker-compose-linux-x86_64.sha256" && \
+  { awk '{print $1}' docker-compose.sha256 | sed 's/$/  docker-compose/' | sha256sum -c -; } && \
+  sudo install -m 0755 docker-compose /usr/local/lib/docker/cli-plugins/docker-compose && echo "compose plugin $V installed"
+  cd - >/dev/null
+fi
+ln -sf "$W/docker-cli" "$W/bin/docker"
+D="$W/bin/docker"
+echo "docker: $($D --version 2>&1) | compose: $($D compose version --short 2>&1 | tail -n 1) | podman: $(podman --version)"
+M=/home/<user>/R/Projects/P/sbarbase-wt/podman-admission
+cd "$M" || exit 1
+run() { label=$1; shift; out=$("$@" 2>&1); echo "== $label -> exit=$?"; echo "$out" | cut -c1-260 | tail -n 6; }
+echo "--- compose config of the podman-v1 sources (real plugin against the Podman socket)"
+out=$(sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" COMPOSE_PROJECT_NAME=sbrprobe SBARBASE_DOCKER_PROFILE=podman-v1 SBARBASE_DOCKER_SOCKET=/run/podman/podman.sock SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage \
+  docker --host unix:///run/podman/podman.sock compose --project-directory "$M" --project-name sbrprobe --env-file /dev/null -f "$M/compose.yaml" -f "$M/compose.podman.yaml" config 2>&1); echo "config exit=$?"
+echo "$out" | grep -E 'security_opt|label=disable|cgroup:|network_mode|SBARBASE_DOCKER_PROFILE|image:|init:|restart:' | head -n 10
+run "preflight host mode, podman-v1" sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_PROFILE=podman-v1 sh "$M/deploy/host-preflight.sh"
+run "preflight runtime mode as the controller runs it, podman-v1 (outside a container the data root is writable, so a refusal here is expected)" sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_PROFILE=podman-v1 SBARBASE_CONTAINER=1 SBARBASE_DOCKER_SOCKET=/run/podman/podman.sock SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage DOCKER_HOST=unix:///run/podman/podman.sock sh "$M/deploy/host-preflight.sh" --runtime
+run "compose.sh check with podman-v1 (the operator's entry point)" sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_PROFILE=podman-v1 sh "$M/deploy/compose.sh" check
+run "local-v1 against the Podman socket (must refuse)" sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_SOCKET=/run/podman/podman.sock SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage sh "$M/deploy/host-preflight.sh"
+run "podman-v1 with the shim first on PATH (must refuse docker_cli_unsupported)" sudo env -i PATH="/usr/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_PROFILE=podman-v1 sh "$M/deploy/host-preflight.sh"
+run "podman-v1 declared with the Docker defaults left in place (socket /var/run/docker.sock, root /var/lib/docker; must refuse, no such engine here)" sudo env -i PATH="$W/bin:$PATH" LC_ALL=C SBARBASE_ROOT="$M" SBARBASE_DOCKER_PROFILE=podman-v1 SBARBASE_DOCKER_SOCKET=/var/run/docker.sock SBARBASE_DOCKER_DATA_ROOT=/var/lib/docker sh "$M/deploy/host-preflight.sh"
+echo "end of probes"

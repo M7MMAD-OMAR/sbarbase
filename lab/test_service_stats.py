@@ -123,8 +123,8 @@ class SampleTests(unittest.TestCase):
         sizes = {str(service_stats.ROOT): usage(100, 20, 80), other.name: usage(200, 150, 50)}
         with unittest.mock.patch.object(service_stats.os, 'stat') as stat_call:
             stat_call.side_effect = lambda path: type('S', (), {'st_dev': 7 if str(path) == str(service_stats.ROOT) else 9})()
-            found = service_stats.filesystems(run=lambda *args: other.name + '\n', usage=lambda path: sizes[str(path)])
-            same = service_stats.filesystems(run=lambda *args: str(service_stats.ROOT) + '\n', usage=lambda path: sizes[str(path)])
+            found = self.stats(lambda *args: other.name + '\n').filesystems(usage=lambda path: sizes[str(path)])
+            same = self.stats(lambda *args: str(service_stats.ROOT) + '\n').filesystems(usage=lambda path: sizes[str(path)])
         self.assertEqual(found, {'checkout': {'availableBytes': 80, 'totalBytes': 100}, 'docker': {'availableBytes': 50, 'totalBytes': 200}})
         self.assertEqual(same, {'checkout': {'availableBytes': 80, 'totalBytes': 100}})
 
@@ -134,7 +134,52 @@ class SampleTests(unittest.TestCase):
 
         def refuse(path):
             raise OSError('no such disk')
-        self.assertEqual(service_stats.filesystems(run=broken, usage=refuse), {})
+        self.assertEqual(self.stats(broken).filesystems(usage=refuse), {})
+
+    def test_many_samples_ask_the_engine_for_its_data_root_once(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+
+        def run(*args):
+            self.calls.append(args)
+            return (other.name if args[0] == 'info' else LISTING) + '\n'
+        watcher = self.stats(run)
+        with unittest.mock.patch.object(service_stats.os, 'stat') as stat_call:
+            stat_call.side_effect = lambda path: type('S', (), {'st_dev': 7 if str(path) == str(service_stats.ROOT) else 9})()
+            for _ in range(3):
+                self.assertTrue(watcher.sample())
+                self.wall += 60
+        self.assertEqual(len([args for args in self.calls if args[0] == 'info']), 1)
+        self.assertEqual(len([args for args in self.calls if args[0] == 'stats']), 3)
+        document = json.loads((Path(self.directory.name) / 'service-stats.json').read_text())
+        self.assertGreater(document['filesystems']['docker']['totalBytes'], 0)
+
+    def test_a_failing_data_root_answer_is_asked_for_again_and_leaves_docker_out(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        tried = []
+
+        def run(*args):
+            self.calls.append(args)
+            if args[0] == 'info':
+                if not tried:
+                    tried.append('yes')
+                    raise RuntimeError('docker failed')
+                return other.name + '\n'
+            return LISTING
+        watcher = self.stats(run)
+        watcher.sample()
+        self.assertEqual(len([args for args in self.calls if args[0] == 'info']), 1)
+        document = json.loads((Path(self.directory.name) / 'service-stats.json').read_text())
+        self.assertNotIn('docker', document['filesystems'])
+        self.assertIn('checkout', document['filesystems'])
+        self.wall += 60
+        with unittest.mock.patch.object(service_stats.os, 'stat') as stat_call:
+            stat_call.side_effect = lambda path: type('S', (), {'st_dev': 7 if str(path) == str(service_stats.ROOT) else 9})()
+            self.assertTrue(watcher.sample())
+        self.assertEqual(len([args for args in self.calls if args[0] == 'info']), 2)
+        document = json.loads((Path(self.directory.name) / 'service-stats.json').read_text())
+        self.assertGreater(document['filesystems']['docker']['totalBytes'], 0)
 
     def test_a_failed_sample_keeps_the_previous_file(self):
         watcher = self.stats(lambda *args: LISTING)

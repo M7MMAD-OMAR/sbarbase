@@ -1,0 +1,88 @@
+== pull the CLI image into the rootful storage ==
+fdaa3f3a154c168f5ca7ac7c0d648a20efccd22630909c0d22f9bcee0027fb35
+
+== enforcement: one rootful container with limits through the Docker API ==
+run exit=0 id=7527b706ab2906bf
+host pid=3178149
+CgroupnsMode=private CgroupParent= Memory=536870912 MemorySwap=805306368 NanoCpus=1500000000 CpuShares=512 PidsLimit=100 BlkioWeight=250 NetworkMode=none RestartPolicy=no Privileged=false SecurityOpt=[] Labels=map[io.sbarbase.owner:probe]
+cgroup path: /machine.slice/libpod-7527b706ab2906bfec73be49f545940abb707e559c1e4805c1f99935aa201be2.scope/container
+  cpu.max = 150000 100000 
+  cpu.weight = 59 
+  memory.max = 536870912 
+  memory.swap.max = 268435456 
+  pids.max = 100 
+  io.max = 
+  io.weight = default 100 
+  io.bfq.weight = default 250 
+removed
+
+== inspect fields: image identity ==
+docker images: sha256:fdaa3f3a154c168f5ca7ac7c0d648a20efccd22630909c0d22f9bcee0027fb35 docker:<none>
+fdaa3f3a154c sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+Id=sha256:fdaa3f3a154c168f5ca7ac7c0d648a20efccd22630909c0d22f9bcee0027fb35 RepoDigests=[docker.io/library/docker@sha256:b0dfb3beea69612ccf1f9cfd8f74179b9c497d6b0c9e1294664dffe9bc1c070a docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c] Os=linux Architec
+
+== SELinux: a container reading the socket and writing the checkout ==
+socket [-v /run/podman/podman.sock:/var/run/docker.sock]: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
+socket [-v /run/podman/podman.sock:/var/run/docker.sock:Z]: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
+socket [-v /run/podman/podman.sock:/var/run/docker.sock:ro,Z]: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
+socket [label=disable]: server=6.2.1
+socket label now: system_u:object_r:container_file_t:s0:c898,c999
+checkout dir [-v /tmp/sbr-probe-gj552L:/work]: read=denied write=denied sh: can't create /work/w: Permission denied 
+checkout dir [-v /tmp/sbr-probe-gj552L:/work:Z]: read=ok write=ok 
+checkout dir [-v /tmp/sbr-probe-gj552L:/work:ro,Z]: read=ok write=denied sh: can't create /work/w: Read-only file system 
+network host + cgroupns host: Error: unsupported pull policy "none" 
+
+== what the current host preflight answers on this engine ==
+Docker profile refused [docker_probe_unavailable]: The daemon capability query failed or timed out. Action: Check access to the declared running daemon and retry.
+--- with the profile set to the planned name:
+Docker profile refused [unknown_docker_profile]: Only local-v1 has a candidate contract. Action: Select local-v1 or obtain evidence for another profile.
+
+== compose on this host ==
+podman-compose: podman version 6.2.1
+[4m>>>> Executing external compose provider "/usr/bin/podman-compose". Please see podman-compose(1) for how to disable this message. <<<<
+
+[0mservices:
+  sbarbase:
+    build:
+      context: /home/<user>/R/Projects/P/sbarbase
+    cgroup: host
+    environment:
+      DOCKER_CONTEXT: ''
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DOCKER_TLS: ''
+      DOCKER_TLS_VERIFY: ''
+      SBARBASE_BACKUP_HOUR: '3'
+      SBARBASE_BACKUP_KEEP: '7'
+      SBARBASE_COMPOSE_PROJECT: sbrprobe
+      SBARBASE_CONSOLE_PORT: '8790'
+      SBARBASE_CONTAINER: '1'
+      SBARBASE_DATABASE_BIND: 127.0.0.1
+      SBARBASE_DATABASE_PORT: '6543'
+      SBARBASE_DATABASE_WINDOW: ''
+      SBARBASE_DATABASE_WINDOW_SECONDS: ''
+      SBARBASE_DOCKER_DATA_ROOT: /var/lib/containers/storage
+      SBARBASE_DOCKER_PROFILE: local-v1
+      SBARBASE_DOCKER_SOCKET: /run/podman/podman.sock
+      SBARBASE_HANDOVER: ''
+      SBARBASE_MANAGEMENT_SESSION_SECONDS: ''
+      SBARBASE_PUBLIC_URL: ''
+      SBARBASE_RELEASE_SOURCE: ''
+      SBARBASE_ROLLING_SERVICES: ''
+      SBARBASE_ROOT: /home/<user>/R/Projects/P/sbarbase
+      SBARBASE_STUDIO_HOST: ''
+      SBARBASE_UPLOAD_LIMIT_MB: '50'
+      TZ: ''
+    image: sbarbase:local
+    init: true
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 3m
+    volumes:
+    - bind:
+        create_host_path: false
+      source: /run/podman/podman.sock
+      target: /var/run/docker.sock
+      type: bind
+    - bind:
+config exit=0
+end of probes

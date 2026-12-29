@@ -1,0 +1,36 @@
+sysctl net.bridge.bridge-nf-call-iptables = sysctl: cannot stat /proc/sys/net/bridge/bridge-nf-call-iptables: No such file or directory | br_netfilter loaded: 0 | firewalld: active
+nft tables before: firewalld cloudflare-warp netavark 
+
+== two non-internal networks with explicit bridge names ==
+PASS network create A (bridge sbrbrA) | 0d6ec56eded8a0031fb227fdf9f27fae7a2f0a582b94657d8c22b75fd54e8eb3
+PASS network create B (bridge sbrbrB) | ad69b9e58ba56ecb0f4e4262ddd051546ce81fd0f9e81ae3d6b75d9bfce61e6b
+host bridges seen in the host namespace: 
+netavark rules mentioning the bridges: 0
+PASS run a1 on A | 01319ea93f6d085af91ba1dc72e3b7ec4bfb6b1ab48aea97c64c3178abd0d868
+PASS run a2 on A | 524cca36fceaa060b8a00e99749a79fc794809f77da623c50d569303eb9f0be2
+PASS run b1 on B | 88d78557826827b99326535def7277193391f3925ca8ede74f134a962405ea29
+ips: a1=10.97.5.2 a2=10.97.5.3 b1=10.97.6.2
+PASS same network: a1 -> a2 (expect reachable) | PING 10.97.5.3 (10.97.5.3): 56 data bytes;64 bytes from 10.97.5.3: seq=0 ttl=42 time=0.093 ms;;--- 10.97.5.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip mi
+FAIL(1) cross network: a1 -> b1 (FAIL means isolated) | 
+FAIL(1) cross network by DNS name: a1 -> b1 name (FAIL means not resolvable) | nslookup: write to '10.97.5.1': Message too large 
+PASS outbound internet from a1: ping 1.1.1.1 | PING 1.1.1.1 (1.1.1.1): 56 data bytes;64 bytes from 1.1.1.1: seq=0 ttl=42 time=129.415 ms;;--- 1.1.1.1 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip min/avg/
+PASS host reachability from a1: ping gateway | PING 10.97.5.1 (10.97.5.1): 56 data bytes;64 bytes from 10.97.5.1: seq=0 ttl=42 time=0.092 ms;;--- 10.97.5.1 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip mi
+
+== does a host nftables forward rule see container traffic? ==
+table installed: yes
+FAIL(1) with the drop rule: a1 -> internet 1.1.1.1 (FAIL means the rule is effective for routed traffic) | 
+PASS with the drop rule: a1 -> internet 8.8.8.8 (not matched by the rule; expect reachable) | PING 8.8.8.8 (8.8.8.8): 56 data bytes;64 bytes from 8.8.8.8: seq=0 ttl=42 time=147.891 ms;;--- 8.8.8.8 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip min/avg/
+PASS with the drop rule: a1 -> a2 same bridge (FAIL means the rule is effective for switched traffic) | PING 10.97.5.3 (10.97.5.3): 56 data bytes;64 bytes from 10.97.5.3: seq=0 ttl=42 time=0.060 ms;;--- 10.97.5.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip mi
+rule counters:
+  		iifname "sbrbrA" ip daddr 1.1.1.1 counter packets 1 bytes 84 drop
+  		iifname "sbrbrA" oifname "sbrbrA" counter packets 0 bytes 0 drop
+tcp through the rule path (busybox nc to 1.1.1.1:80, expect FAIL if effective): blocked
+
+== enable br_netfilter for the switched case ==
+bridge-nf-call-iptables now: 1
+FAIL(1) with br_netfilter=1: a1 -> a2 same bridge (FAIL means isolated now) | 
+counters:
+  		iifname "sbrbrA" ip daddr 1.1.1.1 counter packets 4 bytes 264 drop
+  		iifname "sbrbrA" oifname "sbrbrA" counter packets 1 bytes 84 drop
+leftover probe objects: containers=0 networks=0 nft table: removed
+end of probes
