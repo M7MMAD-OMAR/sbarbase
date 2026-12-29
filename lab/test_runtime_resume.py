@@ -96,7 +96,8 @@ class ResumeTests(unittest.TestCase):
         del self.target.activate_services
         self.target.values['storage_admin']='fixture'
         self.target.launch=Mock();self.target.endpoint=Mock(return_value='http://fixture');self.target.wait=Mock()
-        with patch.object(runtime.lab,'auth_configuration',return_value={}),patch.object(runtime.lab,'rest_configuration',return_value={}),patch.object(runtime,'http',return_value=(404,None)) as http:
+        # egress() inspects a container through the host's engine; a unit test must not reach it.
+        with patch.object(runtime,'egress'),patch.object(runtime.lab,'auth_configuration',return_value={}),patch.object(runtime.lab,'rest_configuration',return_value={}),patch.object(runtime,'http',return_value=(404,None)) as http:
             with self.assertRaisesRegex(RuntimeError,'Missing Storage tenant'):
                 self.target.activate_services(self.e,{},creating=False)
         self.assertEqual(http.call_count,1)
