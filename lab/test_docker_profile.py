@@ -156,6 +156,23 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(profile.ProfileError, 'docker_data_root_unavailable'):
                 profile.validated_identity(self.profile)
 
+    def test_the_info_record_is_returned_with_the_identity_from_one_call(self):
+        # resource_policy.device derives the engine identity from the record the
+        # validation fetched, so one validation stays one `docker info` on the host.
+        host = profile.DockerProfile('/var/lib/docker', '/var/run/docker.sock', False)
+        with patch.object(profile, 'validate_capabilities'), \
+                patch.object(profile, 'docker_json', return_value=self.info) as calls, \
+                patch.object(profile.Path, 'is_dir', return_value=True):
+            self.assertEqual(profile.validated_info(host), self.info)
+            self.assertEqual(profile.validated_identity(host), 'daemon-a')
+        self.assertEqual([call.args for call in calls.call_args_list],
+                         [('info', '--format', '{{json .}}')] * 2)
+        with patch.object(profile, 'validate_capabilities'), \
+                patch.object(profile, 'docker_json', return_value=dict(self.info, ID='')), \
+                patch.object(profile.Path, 'is_dir', return_value=True):
+            with self.assertRaisesRegex(profile.ProfileError, 'daemon_identity_missing'):
+                profile.validated_info(host)
+
     def test_capability_bridge_passes_the_selected_profile_and_pass_line(self):
         selected = profile.DockerProfile(profile.PODMAN_ROOT, profile.PODMAN_SOCKET, True, 'fixture', 'podman-v1')
         for chosen, line in ((selected, 'podman-v1'), (self.profile, 'local-v1')):

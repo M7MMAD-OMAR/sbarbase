@@ -400,12 +400,13 @@ def device():
     import docker_profile
     try:
         profile = docker_profile.from_environment()
-        docker_profile.validated_identity(profile)
         # The cache key carries the profile's stable engine identity, never the raw
         # daemon ID: under podman-v1 the compat API answers a different ID on every
-        # call (measured 2026-12-29), so the raw field would never hit the cache.
+        # call (measured 2026-12-29), so the raw field would never hit the cache. The
+        # identity is read from the one info record the validation fetched, so a
+        # resolution costs one `docker info` under both profiles.
         identity = docker_profile.engine_identity(
-            docker_profile.docker_json('info', '--format', '{{json .}}'), profile.profile)
+            docker_profile.validated_info(profile), profile.profile)
     except docker_profile.ProfileError as error:
         raise ResourcePolicyError(error.reason) from error
     key = (profile.data_root, identity)

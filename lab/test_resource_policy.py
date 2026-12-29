@@ -573,12 +573,14 @@ class DeviceProfileCache(unittest.TestCase):
         infos = [{'ID': 'daemon-a'}, {'ID': 'daemon-a'}, {'ID': 'daemon-b'}]
         with patch('docker_profile.from_environment', side_effect=profiles), \
                 patch('docker_profile.configured', return_value=True), \
-                patch('docker_profile.validated_identity', side_effect=['daemon-a', 'daemon-a', 'daemon-b']), \
-                patch('docker_profile.docker_json', side_effect=infos), \
+                patch('docker_profile.validated_info', side_effect=infos) as records, \
                 patch.object(policy, 'io_device', side_effect=['/dev/a', '/dev/b', '/dev/c']) as probe:
             self.assertEqual([policy.device() for _ in range(3)], ['/dev/a', '/dev/b', '/dev/c'])
             self.assertEqual([call.args for call in probe.call_args_list],
                              [('/srv/root one',), ('/srv/root two',), ('/srv/root one',)])
+            # One validation, so one `docker info`, per call: the cache saves the
+            # device resolution, not the proof of the daemon.
+            self.assertEqual([call.args[0] for call in records.call_args_list], profiles)
 
     def test_podman_info_records_with_different_ids_hit_one_cache_entry(self):
         # Measured 2026-12-29: podman's compat API answers a different ID on every
@@ -590,12 +592,13 @@ class DeviceProfileCache(unittest.TestCase):
         infos = [{'ID': '78e3659f' + 'a' * 24, 'ServerVersion': '6.2.1', 'DockerRootDir': docker_profile.PODMAN_ROOT},
                  {'ID': 'ade4a2f4' + 'b' * 24, 'ServerVersion': '6.2.1', 'DockerRootDir': docker_profile.PODMAN_ROOT}]
         with patch('docker_profile.from_environment', side_effect=[profile, profile]), \
-                patch('docker_profile.validated_identity', side_effect=infos), \
-                patch('docker_profile.docker_json', side_effect=infos), \
+                patch('docker_profile.validated_info', side_effect=infos) as records, \
                 patch.object(policy, 'io_device', return_value='/dev/dm-0') as probe:
             self.assertEqual(policy.device(), '/dev/dm-0')
             self.assertEqual(policy.device(), '/dev/dm-0')
         self.assertEqual([call.args for call in probe.call_args_list], [(docker_profile.PODMAN_ROOT,)])
+        # One validation per call: the identity is read from the record it fetched.
+        self.assertEqual(records.call_count, 2)
 
     def test_container_policy_refuses_profile_before_device_discovery(self):
         import docker_profile

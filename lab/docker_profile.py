@@ -305,9 +305,19 @@ def require_supported():
 
 def validated_identity(profile=None):
     """Return the daemon identity only after validating the mounted container profile."""
+    return validated_info(profile)['ID']
+
+
+def validated_info(profile=None):
+    """The validated daemon's info record, after the checks validated_identity is named for.
+
+    For the callers that derive more than the daemon ID from the record (the engine
+    identity of resource_policy.device), so that one validation stays one `docker info`.
+    """
     profile = from_environment() if profile is None else profile
     validate_capabilities(profile)
-    daemon_id = validate_daemon(profile, docker_json('info', '--format', '{{json .}}'))
+    info = docker_json('info', '--format', '{{json .}}')
+    validate_daemon(profile, info)
     if profile.container:
         identity = controller_id(profile_name=profile.profile)
         records = docker_json('inspect', identity)
@@ -318,7 +328,7 @@ def validated_identity(profile=None):
         controller_checkout(records[0], os.environ.get('SBARBASE_ROOT') or str(Path.cwd()))
     if not Path(profile.data_root).is_dir():
         raise ProfileError('docker_data_root_unavailable')
-    return daemon_id
+    return info
 
 
 def validate(profile=None):
