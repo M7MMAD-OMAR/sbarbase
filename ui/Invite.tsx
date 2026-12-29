@@ -30,7 +30,7 @@ export function AcceptInvitation({token,onSignIn}:{token:string;onSignIn:()=>voi
   if(first||second){(first?passwordInput:againInput).current?.focus();return;}
   setBusy(true);
   try{const result=await redeem({token,password});
-   if(result.status===201&&result.email){clear();const {error}=await auth.auth.signInWithPassword({email:result.email,password});if(error)setError('Your account is ready. Sign in with your email and new password.');return;}
+   if(result.status===201&&result.email){clear();const {error}=await auth.signInWithPassword({email:result.email,password});if(error)setError('Your account is ready. Sign in with your email and new password.');return;}
    if(result.status===409){setError(result.message);return;}
    setError(result.message);}
   catch{setError('Unable to reach the server. Try again.');}finally{setBusy(false);}}

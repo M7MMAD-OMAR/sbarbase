@@ -42,7 +42,7 @@ export function FunctionsWorkspace({path,request,environmentId,onDirtyChange}:{p
   if(!fn||saving)return;setError('');setSaving(true);
   try{
    // A link cannot carry the bearer token, so the file is fetched with the current session and handed to the browser.
-   const token=(await auth.auth.getSession()).data.session?.access_token??'';
+   const token=(await auth.getSession()).data.session?.access_token??'';
    const file=await download(token)(`${path}/functions/${fn.name}/download`);
    const url=URL.createObjectURL(file.blob),link=document.createElement('a');
    link.href=url;link.download=file.filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);

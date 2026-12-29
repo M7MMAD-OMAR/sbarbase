@@ -12,7 +12,7 @@ export function Login(){
  async function submit(event:FormEvent){event.preventDefault();if(busy)return;setError('');
   const first=emailError(email),second=loginPasswordError(password);setEmailIssue(first);setPasswordIssue(second);
   if(first||second){(first?emailInput:passwordInput).current?.focus();return;}
-  setBusy(true);try{const {error}=await auth.auth.signInWithPassword({email:email.trim(),password});if(error)setError(signInError(error));}
+  setBusy(true);try{const {error}=await auth.signInWithPassword({email:email.trim(),password});if(error)setError(signInError(error));}
   catch{setError('Unable to reach the server. Try again.');}finally{setBusy(false);}}
  return <main className="auth-layout">
   <section className="auth-main" aria-labelledby="login-title">
