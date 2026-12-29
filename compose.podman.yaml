@@ -1,0 +1,7 @@
+# The podman-v1 override for compose.yaml, pinned by deploy/compose.sh as the
+# second Compose source under SBARBASE_DOCKER_PROFILE=podman-v1. The controller
+# reaches the Podman API socket on SELinux hosts only with the label disabled;
+# measured 2026-12-29 on Fedora 45.
+services:
+  sbarbase:
+    security_opt: [label=disable]
