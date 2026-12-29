@@ -45,8 +45,10 @@ function connection(runtime:string):{hostname:string;port:number;password:string
 
 // The subnets in force and the sorted network ids they were computed from. The id list is read at every
 // poll; the inspect runs again only when the list differs from these, which is when a network was added
-// or removed since this answer. An inspect that fails, and a list that changed and changed back within
-// two polls, leaves these in force: the next poll's list still differs from them and is inspected again.
+// or removed since this answer. Two cases leave these in force without a new inspect. An inspect that
+// fails: the previous subnets stay, and the next poll sees a list that still differs from these ids and
+// inspects again. A list that changed and changed back within two polls while that inspect failed: the
+// answer in force was computed from exactly the list now seen, so it is reused.
 let known:{ids:string[];subnets:string[]}|null=null;
 export async function dockerSubnets():Promise<string[]|null> {
  try {
@@ -95,7 +97,7 @@ function runner(runtime:string):EnvironmentRunner|null {
   if(!Number.isSafeInteger(pid)||pid<=0)return false;
   const child=Bun.spawn(['docker','exec',DB,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','postgres','-c',
    `SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity WHERE pid = ${pid} AND usename = '${runtime}_cron'`],
-   {stdout:'pipe',stderr:'ignore'});
+   {stdout:'pipe',stderr:'ignore',env:process.env});
   const timer=setTimeout(()=>child.kill(),10_000);
   try{return await child.exited===0&&(await new Response(child.stdout).text()).trim()==='1';}
   finally{clearTimeout(timer);}
