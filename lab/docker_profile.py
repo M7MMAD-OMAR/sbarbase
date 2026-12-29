@@ -102,6 +102,33 @@ def validate_daemon(profile, info):
     return daemon_id
 
 
+def engine_identity(info, profile_name=None):
+    """The stable identity of the engine installation behind one info record.
+
+    local-v1 returns Docker Engine's daemon UUID (info['ID']) exactly as before.
+    Podman has no daemon: through its compat API every `docker info` call answers
+    a different ID (measured 2026-12-29 on Podman 6.2.1, three calls, three
+    UUIDs, plus a fourth on the raw endpoint), so under podman-v1 the raw field
+    can neither key a cache nor prove the same engine, and the identity is built
+    from what names the installation itself: podman:<ServerVersion>:<DockerRootDir>.
+    """
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    if not isinstance(info, dict):
+        raise ProfileError('daemon_identity_missing')
+    if profile_name != 'podman-v1':
+        daemon_id = info.get('ID')
+        if not isinstance(daemon_id, str) or not daemon_id.strip():
+            raise ProfileError('daemon_identity_missing')
+        return daemon_id
+    version = info.get('ServerVersion')
+    root = info.get('DockerRootDir')
+    if (not isinstance(version, str) or not version.strip()
+            or not isinstance(root, str) or not root.strip()):
+        raise ProfileError('daemon_identity_missing')
+    return 'podman:' + version + ':' + root
+
+
 def controller_mounts(profile, info, expected_id):
     if not isinstance(info, dict):
         raise ProfileError('controller_inspection_invalid')

@@ -381,10 +381,15 @@ def device():
     import docker_profile
     try:
         profile = docker_profile.from_environment()
-        daemon_id = docker_profile.validated_identity(profile)
+        docker_profile.validated_identity(profile)
+        # The cache key carries the profile's stable engine identity, never the raw
+        # daemon ID: under podman-v1 the compat API answers a different ID on every
+        # call (measured 2026-12-29), so the raw field would never hit the cache.
+        identity = docker_profile.engine_identity(
+            docker_profile.docker_json('info', '--format', '{{json .}}'), profile.profile)
     except docker_profile.ProfileError as error:
         raise ResourcePolicyError(error.reason) from error
-    key = (profile.data_root, daemon_id)
+    key = (profile.data_root, identity)
     if key not in _device:
         _device[key] = io_device(profile.data_root)
     return _device[key]

@@ -767,5 +767,43 @@ class ControllerFaultSourceTests(unittest.TestCase):
             self.assertFalse((Path(root) / 'owner.jsonl').exists())
 
 
+class DaemonIdentityBindingTests(unittest.TestCase):
+    """The material daemon proof rests on the profile's stable engine identity."""
+
+    socket = type('Stat', (), {'st_dev': 64768, 'st_ino': 424242})()
+    boot = '1a2b3c4d-1111-2222-3333-444455556666'
+    namespaces = {'mnt': 4026531840, 'pid': 4026531836}
+
+    def podman_info(self, call):
+        # Measured 2026-12-29: a different ID on every info call.
+        ids = ('78e3659f' + 'a' * 24, 'ade4a2f4' + 'b' * 24)
+        return {'ID': ids[call], 'ServerVersion': '6.2.1', 'DockerRootDir': '/var/lib/containers/storage'}
+
+    def test_podman_records_with_different_ids_bind_the_same_daemon(self):
+        with patch.dict(os.environ, {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            one = authority.daemon_binding(self.podman_info(0), self.socket, self.boot, self.namespaces)
+            two = authority.daemon_binding(self.podman_info(1), self.socket, self.boot, self.namespaces)
+        self.assertEqual(one, two)
+
+    def test_a_different_installation_still_binds_differently(self):
+        with patch.dict(os.environ, {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            moved = authority.daemon_binding(dict(self.podman_info(0), DockerRootDir='/srv/containers/storage'),
+                                             self.socket, self.boot, self.namespaces)
+            same = authority.daemon_binding(self.podman_info(0), self.socket, self.boot, self.namespaces)
+        self.assertNotEqual(moved, same)
+
+    def test_local_v1_binding_is_the_daemon_id_digest_exactly_as_before(self):
+        # The enrolled form is unchanged when the raw field is the stable identity.
+        info = {'ID': 'c' * 64}
+        with patch.dict(os.environ, {}, clear=True):
+            binding = authority.daemon_binding(info, self.socket, self.boot, self.namespaces)
+        self.assertEqual(binding, authority.digest({'id': info['ID'], 'socket_device': self.socket.st_dev,
+                                                    'socket_inode': self.socket.st_ino, 'boot': self.boot,
+                                                    'namespaces': self.namespaces}))
+        with patch.dict(os.environ, {}, clear=True):
+            other = authority.daemon_binding({'ID': 'd' * 64}, self.socket, self.boot, self.namespaces)
+        self.assertNotEqual(binding, other)
+
+
 if __name__ == '__main__':
     unittest.main()

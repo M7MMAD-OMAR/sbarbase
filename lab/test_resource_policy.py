@@ -525,20 +525,39 @@ if __name__ == '__main__':
 
 
 class DeviceProfileCache(unittest.TestCase):
-    def test_cache_separates_normalized_roots_and_daemon_identities(self):
+    def test_cache_separates_normalized_roots_and_engine_identities(self):
         import docker_profile
         policy._device.clear()
         self.addCleanup(policy._device.clear)
         profiles = [docker_profile.DockerProfile('/srv/root one', '/run/docker.sock', True),
                     docker_profile.DockerProfile('/srv/root two', '/run/docker.sock', True),
                     docker_profile.DockerProfile('/srv/root one', '/run/docker.sock', True)]
+        infos = [{'ID': 'daemon-a'}, {'ID': 'daemon-a'}, {'ID': 'daemon-b'}]
         with patch('docker_profile.from_environment', side_effect=profiles), \
                 patch('docker_profile.configured', return_value=True), \
                 patch('docker_profile.validated_identity', side_effect=['daemon-a', 'daemon-a', 'daemon-b']), \
+                patch('docker_profile.docker_json', side_effect=infos), \
                 patch.object(policy, 'io_device', side_effect=['/dev/a', '/dev/b', '/dev/c']) as probe:
             self.assertEqual([policy.device() for _ in range(3)], ['/dev/a', '/dev/b', '/dev/c'])
             self.assertEqual([call.args for call in probe.call_args_list],
                              [('/srv/root one',), ('/srv/root two',), ('/srv/root one',)])
+
+    def test_podman_info_records_with_different_ids_hit_one_cache_entry(self):
+        # Measured 2026-12-29: podman's compat API answers a different ID on every
+        # call, so the cache key is the profile's stable engine identity instead.
+        import docker_profile
+        policy._device.clear()
+        self.addCleanup(policy._device.clear)
+        profile = docker_profile.DockerProfile(docker_profile.PODMAN_ROOT, docker_profile.PODMAN_SOCKET, True, 'fixture', 'podman-v1')
+        infos = [{'ID': '78e3659f' + 'a' * 24, 'ServerVersion': '6.2.1', 'DockerRootDir': docker_profile.PODMAN_ROOT},
+                 {'ID': 'ade4a2f4' + 'b' * 24, 'ServerVersion': '6.2.1', 'DockerRootDir': docker_profile.PODMAN_ROOT}]
+        with patch('docker_profile.from_environment', side_effect=[profile, profile]), \
+                patch('docker_profile.validated_identity', side_effect=infos), \
+                patch('docker_profile.docker_json', side_effect=infos), \
+                patch.object(policy, 'io_device', return_value='/dev/dm-0') as probe:
+            self.assertEqual(policy.device(), '/dev/dm-0')
+            self.assertEqual(policy.device(), '/dev/dm-0')
+        self.assertEqual([call.args for call in probe.call_args_list], [(docker_profile.PODMAN_ROOT,)])
 
     def test_container_policy_refuses_profile_before_device_discovery(self):
         import docker_profile
