@@ -2,21 +2,32 @@ import {Component,lazy,Suspense,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import type {Session} from '@supabase/supabase-js';
 import {Activity as ActivityIcon,Bell,Bot,CircleArrowUp,Folder,LogOut,Plus,Settings,Users,Server} from 'lucide-react';
-import {api,auth,managementPolicy,updatesApi,useData,type Api,type Organization,type Project,type Environment} from './api';
+import {api,auth,managementPolicy,telegramClient,updatesApi,useData,type Api,type Organization,type Project,type Environment} from './api';
 import {Brand} from './Brand';
 import {Attribution} from './Attribution';
-import {Login} from './Login';import {Projects} from './Projects';import {Environments} from './Environments';import {Activity} from './Activity';import {AcceptInvitation,JoinInvitation,inviteToken} from './Invite';
-import {MfaGate,MfaSettings} from './Mfa';
+import {AcceptInvitation,JoinInvitation,inviteToken} from './Invite';
 import {createSessionStorage,startingSession} from './session-storage';
 import {notificationText} from './mail';
-import {Team} from './Team';
-import {ServerHealth} from './ServerHealth';
-import {Notifications,telegramClient} from './Notifications';
-import {AccessTokens} from './AccessTokens';
 import {DeploymentSetup,deploymentSetupClient} from './DeploymentSetup';
-import {OrganizationSettings} from './OrganizationSettings';
 import {UpdateBanners,Updates,UpdatesProvider} from './Updates';
 import {Empty,ErrorMessage,Loading,NameForm,Refresh,ThemeControl} from './components';
+/** Pages load on demand: each is a lazy chunk like Connection below, so a visit parses the
+ * shell and the page it opens instead of every page. Three stay in the shell chunk because
+ * the shell needs their module: the invitation flow routes the first screen with inviteToken,
+ * the updates page shares its module with the provider and banners rendered around the whole
+ * console, and the deployment wizard shares the client the shell builds for the open
+ * environment. */
+const Login=lazy(()=>import('./Login').then(module=>({default:module.Login})));
+const Projects=lazy(()=>import('./Projects').then(module=>({default:module.Projects})));
+const Environments=lazy(()=>import('./Environments').then(module=>({default:module.Environments})));
+const Activity=lazy(()=>import('./Activity').then(module=>({default:module.Activity})));
+const Team=lazy(()=>import('./Team').then(module=>({default:module.Team})));
+const ServerHealth=lazy(()=>import('./ServerHealth').then(module=>({default:module.ServerHealth})));
+const AccessTokens=lazy(()=>import('./AccessTokens').then(module=>({default:module.AccessTokens})));
+const OrganizationSettings=lazy(()=>import('./OrganizationSettings').then(module=>({default:module.OrganizationSettings})));
+const MfaGate=lazy(()=>import('./Mfa').then(module=>({default:module.MfaGate})));
+const MfaSettings=lazy(()=>import('./Mfa').then(module=>({default:module.MfaSettings})));
+const Notifications=lazy(()=>import('./Notifications').then(module=>({default:module.Notifications})));
 /** The operator's last-resort view of notifications: when every channel is down this count
  * is what still moves. Read only, refreshed once a minute, and absent when unreadable. */
 function NotificationCount({request}:{request:Api}){
@@ -26,6 +37,15 @@ function NotificationCount({request}:{request:Api}){
  return count===undefined?null:<p className="small muted" role="status">{notificationText(count)}</p>;
 }
 const Connection=lazy(()=>import('./Connection').then(module=>({default:module.Connection})));
+/** Fetch the two likely first screens without blocking anything: the sign-in page for a
+ * fresh visit, the projects page behind a stored sign-in. A modulepreload link cannot do
+ * this: the chunk names are hashed per build, so the page cannot name the first screen's
+ * chunk, and which screen comes first is known only after the stored sign-in is checked.
+ * The idle import starts the download while that check runs. */
+function prefetchFirstScreens():void{
+ const run=()=>{void import('./Login');void import('./Projects');};
+ if('requestIdleCallback' in window)requestIdleCallback(run);else setTimeout(run,300);
+}
 class ConnectionBoundary extends Component<{children:ReactNode},{failed:boolean}>{
  state={failed:false};
  static getDerivedStateFromError(){return {failed:true};}
@@ -106,7 +126,7 @@ function ManagementGate({session}:{session:Session}){
  if(policy.error)return <main className="auth-layout"><ErrorMessage message={policy.error}/><Refresh onClick={policy.refresh}/><button onClick={()=>void auth.auth.signOut({scope:'local'})}>Sign out</button></main>;
  if(policy.data?.authorized)return <Console session={session}/>;
  if(policy.data&&!policy.data.needs_mfa)return <main className="auth-layout"><p>Your management session ended. Sign in again to continue.</p><button onClick={()=>void auth.auth.signOut({scope:'local'})}>Back to sign in</button></main>;
- return <MfaGate onVerified={policy.refresh}/>;
+ return <Suspense fallback={<Checking/>}><MfaGate onVerified={policy.refresh}/></Suspense>;
 }
 /** While the stored sign-in is checked: an empty screen, and a loading line only if the check takes a moment. */
 function Checking(){
@@ -118,7 +138,8 @@ export function App(){
  // undefined: a stored sign-in is still being checked, so neither the sign-in page nor the console shows yet.
  const [session,setSession]=useState<Session|null|undefined>(()=>startingSession(createSessionStorage())==='checking'?undefined:null),[signIn,setSignIn]=useState(false);
  useEffect(()=>{const {data}=auth.auth.onAuthStateChange((_event,next)=>setSession(next));return()=>data.subscription.unsubscribe();},[]);
+ useEffect(prefetchFirstScreens,[]);
  const token=inviteToken();
  if(session===undefined)return <Checking/>;
- return session?<ManagementGate session={session}/>:token&&!signIn?<AcceptInvitation token={token} onSignIn={()=>setSignIn(true)}/>:<Login/>;
+ return session?<ManagementGate session={session}/>:token&&!signIn?<AcceptInvitation token={token} onSignIn={()=>setSignIn(true)}/>:<Suspense fallback={<Checking/>}><Login/></Suspense>;
 }

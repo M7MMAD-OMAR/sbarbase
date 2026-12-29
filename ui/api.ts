@@ -128,3 +128,21 @@ export function updatesApi(token:()=>string):UpdatesApi{
   rollback:async()=>{await send('/rollback','POST');},
   saveSettings:async settings=>((await send('/settings','PUT',settings)) as {data:UpdateSettings}).data};
 }
+/** The Telegram notification channel's status, as the console's notifications page shows it. */
+export type TelegramStatus={state:'off'|'pending'|'linked';bot?:string;tokenHint?:string;chat?:string;link?:string;expiresAt?:number};
+/** The installation's Telegram routes. They keep their own messages: a refusal from the server
+ * says what to do next (a wrong token, no Start yet), which the console's generic messages
+ * would hide. The token is read on each call so a refresh during a long restart is picked up. */
+export function telegramClient(token:()=>string){
+ return async(path:string,method:string,body?:unknown):Promise<{data:TelegramStatus;owner:boolean}>=>{
+  let response:Response;
+  try{response=await fetch('/management/v1/notifications/telegram'+path,{method,headers:{authorization:'Bearer '+token(),
+   ...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(20000)});}
+  catch{throw new Error('Unable to reach the server. Check your connection and try again.');}
+  const value=await response.json().catch(()=>undefined) as {data?:TelegramStatus;owner?:boolean;message?:string}|undefined;
+  if(response.ok&&value?.data)return {data:value.data,owner:value.owner===true};
+  if(response.status===401)throw new Error('Your session expired. Sign in again.');
+  if(response.status===403)throw new Error('Only an owner of this installation can change notifications.');
+  throw new Error(value?.message||'The request failed. Refresh and try again.');
+ };
+}
