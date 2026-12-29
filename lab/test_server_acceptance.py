@@ -47,7 +47,7 @@ class ScriptFixture:
             +f'print("fixture preflight status {preflight_status}")\n'
             +f'raise SystemExit({preflight_status})\n')
         for name,source in {
-            'docker':'#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_DOCKER_CALLS"\nif [ "$1" = "info" ]; then echo linux; else echo Docker-fixture; fi\n',
+            'docker':'#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_DOCKER_CALLS"\nif [ "$1" = "--host" ]; then shift 2; fi\nif [ "$1" = "info" ]; then echo linux; else echo Docker-fixture; fi\n',
             'bun':'#!/bin/sh\necho Bun-fixture\n',
         }.items():
             path=self.root/'bin'/name
@@ -68,6 +68,91 @@ def run(*args,env=None):
     environment=dict(os.environ)
     if env:environment.update(env)
     return subprocess.run([str(SCRIPT),*args],capture_output=True,text=True,timeout=600,cwd=ROOT,env=environment)
+
+
+class PodmanProfilePrerequisiteTests(unittest.TestCase):
+    """Under podman-v1 the profile decides the prerequisites: the podman binary, the
+    real Docker CLI and the podman.socket API probe. local-v1 stays as it was."""
+
+    def podman_fixture(self,directory,install_server_fixture=None):
+        fixture=ScriptFixture(directory)
+        podman=fixture.root/'bin'/'podman'
+        podman.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "podman version 6.2.1"; fi\n')
+        podman.chmod(0o755)
+        return fixture
+
+    def test_podman_v1_prerequisites_pass_and_probe_the_declared_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture=self.podman_fixture(directory)
+            (fixture.root/'lab'/'install_server.py').write_text(
+                'import os,sys\nassert sys.argv[1:]==["check"]\n'
+                'print("fixture socket group "+os.environ.get("SBARBASE_DOCKER_SOCKET_GROUP",""))\n'
+                'print("fixture profile "+os.environ.get("SBARBASE_DOCKER_PROFILE",""))\n'
+                'raise SystemExit(0)\n')
+            result=fixture.run(env={'SBARBASE_DOCKER_PROFILE':'podman-v1'})
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('ok: podman podman version 6.2.1',result.stdout)
+            self.assertIn('ok: docker Docker-fixture',result.stdout)
+            self.assertIn('ok: podman-v1 daemon probe linux through '+str(fixture.socket),result.stdout)
+            self.assertIn('fixture socket group podman',result.stdout)
+            self.assertIn('fixture profile podman-v1',result.stdout)
+            calls=fixture.docker_calls.read_text().splitlines()
+            self.assertIn('--version',calls)
+            self.assertIn('--host unix://'+str(fixture.socket)+' info --format {{.Name}} {{.OSType}}',calls)
+
+    def test_podman_v1_names_the_engine_and_profile_when_a_prerequisite_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture=ScriptFixture(directory)  # no podman double in the fixture bin
+            # A PATH that holds no podman anywhere, whatever the running host has:
+            # the coreutils the script needs before the tool loop, nothing else.
+            host=fixture.root/'host-bin';host.mkdir()
+            for name in ('bash','sh','dirname','readlink','stat'):
+                source=shutil.which(name)
+                if source:(host/name).symlink_to(source)
+            result=fixture.run(env={'SBARBASE_DOCKER_PROFILE':'podman-v1','PATH':str(host)})
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('podman-v1 needs the podman binary, the real Docker CLI and the socket unit podman.socket; podman is not on PATH',result.stderr)
+            self.assertFalse(fixture.docker_calls.exists())
+
+    def test_podman_v1_names_the_podman_docker_shim_as_the_wrong_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture=self.podman_fixture(directory)
+            docker=fixture.root/'bin'/'docker'
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_DOCKER_CALLS"\n'
+                              'if [ "$1" = "--version" ]; then echo "podman version 6.2.1"; exit 0; fi\n'
+                              'if [ "$1" = "--host" ]; then shift 2; fi\n'
+                              'if [ "$1" = "info" ]; then echo linux; else echo Docker-fixture; fi\n')
+            docker.chmod(0o755)
+            result=fixture.run(env={'SBARBASE_DOCKER_PROFILE':'podman-v1'})
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('podman-v1 needs the real Docker CLI; the podman-docker shim on PATH is the wrong docker',result.stderr)
+            self.assertNotIn('podman-v1 daemon probe',result.stdout)
+
+    def test_podman_v1_refuses_an_undeclared_profile_value(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture=ScriptFixture(directory)
+            result=fixture.run(env={'SBARBASE_DOCKER_PROFILE':'podman-v9'})
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('unknown SBARBASE_DOCKER_PROFILE: podman-v9 (declared values: local-v1, podman-v1)',result.stderr)
+
+    def test_a_declared_socket_group_must_be_a_plain_group_name(self):
+        for value in ('has space','a.dot'):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                fixture=ScriptFixture(directory)
+                result=fixture.run(env={'SBARBASE_DOCKER_SOCKET_GROUP':value})
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('SBARBASE_DOCKER_SOCKET_GROUP must be 1 to 32 letters, digits, underscores or dashes',result.stderr)
+
+    def test_local_v1_stays_on_the_docker_prerequisites_and_daemon_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture=ScriptFixture(directory)
+            result=fixture.run()
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('ok: docker daemon linux',result.stdout)
+            self.assertNotIn('podman-v1',result.stdout)
+            self.assertEqual(fixture.docker_calls.read_text().splitlines(), [
+                '--version', 'info --format {{.Name}} {{.OSType}}',
+                'info --format {{.OSType}}'])
 
 
 class ServerAcceptanceTests(unittest.TestCase):
@@ -200,6 +285,22 @@ class ServerAcceptanceTests(unittest.TestCase):
 class AcceptanceScriptContractTests(unittest.TestCase):
     def setUp(self):
         self.source=(Path(__file__).resolve().parent.parent/'deploy'/'server-acceptance.sh').read_text()
+
+    def test_the_profile_selects_the_default_socket_and_is_exported(self):
+        self.assertIn('local-v1) SOCKET_DEFAULT=/var/run/docker.sock',self.source)
+        self.assertIn('podman-v1) SOCKET_DEFAULT=/run/podman/podman.sock',self.source)
+        self.assertIn('${SBARBASE_DOCKER_SOCKET:-$SOCKET_DEFAULT}',self.source)
+        # The profile and the socket group reach every step, including the
+        # installation account.
+        self.assertIn('export SBARBASE_DOCKER_PROFILE SBARBASE_DOCKER_SOCKET_GROUP="$SOCKET_GROUP"',self.source)
+        self.assertIn('SBARBASE_DOCKER_PROFILE SBARBASE_DOCKER_SOCKET SBARBASE_DOCKER_DATA_ROOT SBARBASE_DOCKER_SOCKET_GROUP',self.source)
+
+    def test_podman_v1_prerequisites_are_declared_before_the_daemon_probe(self):
+        tools=self.source.index('TOOLS="podman docker bun git"')
+        probe=self.source.index('docker --host "unix://$SBARBASE_DOCKER_SOCKET" info')
+        self.assertLess(tools,probe)
+        self.assertIn('podman-v1 needs the podman binary, the real Docker CLI and the socket unit podman.socket; ',self.source)
+        self.assertIn('the podman-docker shim on PATH is the wrong docker',self.source)
 
     def test_a_failed_step_stops_the_run(self):
         self.assertIn('set -euo pipefail',self.source)

@@ -589,6 +589,22 @@ UNIT_ANCHORS=('WorkingDirectory=/opt/sbarbase','User=sbarbase','Group=sbarbase',
               'ExecStartPre=/usr/bin/python3 /opt/sbarbase/lab/install_server.py check',
               'ReadWritePaths=/opt/sbarbase','Documentation=file:/opt/sbarbase/docs/guides/server-deployment.md',
               HOST_ADMISSION_LINE,GUARD_LINE,LEFTOVER_LINE,'Environment=SBARBASE_GUARDED=1','StartLimitIntervalSec=0')
+# The engine wiring the shipped unit carries for the Docker daemon. podman-v1
+# replaces exactly these lines, so they anchor the podman rendering the way the
+# path literals above anchor the local-v1 one.
+DOCKER_REQUIRES_LINE='Requires=docker.service'
+DOCKER_AFTER_LINE='After=docker.service network-online.target'
+DOCKER_ACCESS_COMMENT=('# The supervisor needs Docker access; keep it out of the docker group only if an\n'
+                       '# equivalent socket permission already applies to this user.')
+PODMAN_SOCKET_UNIT='podman.socket'
+PODMAN_ACCESS_COMMENT=('# The supervisor reaches the Podman API socket only as a member of the group the\n'
+                       '# podman.socket drop-in names with SocketGroup=; the installer never edits the\n'
+                       '# socket unit, so the drop-in and the group membership stay operator steps.')
+PODMAN_ENGINE_ANCHORS=(DOCKER_REQUIRES_LINE,DOCKER_AFTER_LINE,DOCKER_ACCESS_COMMENT,'SupplementaryGroups=docker')
+PODMAN_SOCKET_DROPIN='/etc/systemd/system/podman.socket.d/sbarbase.conf'
+# One declared group on both sides of the socket handoff: the unit's
+# SupplementaryGroups= line and the podman.socket drop-in name the same group.
+SOCKET_GROUP_INPUT='SBARBASE_DOCKER_SOCKET_GROUP'
 
 
 def validate_service_identity(user,home,bun_dir):
@@ -605,19 +621,111 @@ def validate_service_identity(user,home,bun_dir):
     return True
 
 
-def rendered_unit(root,home,user,bun_dir,text=None):
+def validated_socket_group(value):
+    """A group name written into a root-owned unit: letters, digits, underscore, dash."""
+    import re as _re
+    if not _re.fullmatch(r'[A-Za-z0-9_-]{1,32}',str(value)):
+        raise SystemExit(SOCKET_GROUP_INPUT+' must be 1 to 32 letters, digits, underscores or dashes, not '+repr(value))
+    return str(value)
+
+
+def socket_group_for(profile,env=None):
+    """The declared socket group, one input for the unit line and the socket drop-in.
+
+    Default docker under local-v1 (the shipped line) and podman under podman-v1
+    (the group the podman.socket drop-in hands the socket to). A declared value is
+    validated the same way under both profiles.
+    """
+    env=os.environ if env is None else env
+    declared=env.get(SOCKET_GROUP_INPUT) or ''
+    if declared:return validated_socket_group(declared)
+    return 'podman' if profile.profile=='podman-v1' else 'docker'
+
+
+def podman_socket_guidance(service_user,socket_group):
+    """The exact operator steps; the installer changes neither the socket unit nor groups."""
+    return ('The installer does not change the podman.socket unit or group membership. As root, '
+            'install this drop-in, then reload, restart the socket and add the service user to the group:\n'
+            +PODMAN_SOCKET_DROPIN+'\n'
+            '[Socket]\n'
+            'DirectoryMode=0755\n'
+            'SocketGroup='+socket_group+'\n'
+            '  sudo systemctl daemon-reload\n'
+            '  sudo systemctl restart podman.socket\n'
+            '  sudo usermod -aG '+socket_group+' '+service_user)
+
+
+def podman_socket_prerequisites(profile,service_user,socket_group,
+                                unit_state=None,group_lookup=None,user_primary_group=None,socket_status=None):
+    """Read-only podman-v1 socket handoff checks, run before anything is installed.
+
+    Rootful Podman keeps its socket directory at 0700 and the socket at 0660
+    root:root until an operator installs a drop-in for podman.socket, so the
+    rendered unit could never reach the socket without those steps. The defaults
+    are real (systemctl, the group and account database, stat); tests inject
+    fakes. Every refusal names the missing prerequisite and prints the drop-in
+    and the exact commands, because the socket unit itself stays an operator step.
+    """
+    import grp as _grp
+    import pwd as _pwd
+    unit_state=unit_state or (lambda:run(['systemctl','is-active',PODMAN_SOCKET_UNIT],check=False).stdout.strip())
+    group_lookup=group_lookup or _grp.getgrnam
+    user_primary_group=user_primary_group or (lambda user:_pwd.getpwnam(user).pw_gid)
+    socket_status=socket_status or (lambda path:os.stat(path))
+    socket=Path(profile.socket)
+    guidance=podman_socket_guidance(service_user,socket_group)
+    state=unit_state()
+    if state!='active':
+        raise SystemExit('podman-v1 needs the '+PODMAN_SOCKET_UNIT+' unit active; systemctl is-active says "'
+                         +state+'", so the supervisor could not reach the Podman API socket\n'+guidance)
+    try:group=group_lookup(socket_group)
+    except KeyError:
+        raise SystemExit(SOCKET_GROUP_INPUT+' names no existing group: '+socket_group+'; create it first, '
+                         'for example  sudo groupadd '+socket_group+'\n'+guidance)
+    try:primary=user_primary_group(service_user)
+    except KeyError:primary=None
+    if primary!=group.gr_gid and service_user not in group.gr_mem:
+        raise SystemExit('The service user '+service_user+' is not a member of the socket group '+socket_group+'; '
+                         'SupplementaryGroups only grants a group the account already belongs to\n'+guidance)
+    try:directory=socket_status(socket.parent)
+    except OSError as error:
+        raise SystemExit('The socket directory '+str(socket.parent)+' cannot be inspected: '+str(error)+'\n'+guidance)
+    if not directory.st_mode & 0o0010:
+        raise SystemExit('The socket directory '+str(socket.parent)+' is not searchable by the group (mode '
+                         +stat.filemode(directory.st_mode)+'), so a member of '+socket_group+' cannot reach the socket\n'
+                         +guidance)
+    try:live=socket_status(socket)
+    except OSError as error:
+        raise SystemExit('The declared socket '+str(socket)+' cannot be inspected: '+str(error)+'\n'+guidance)
+    if live.st_gid!=group.gr_gid:
+        raise SystemExit('The socket '+str(socket)+' is owned by group id '+str(live.st_gid)+', not by '+socket_group
+                         +' (id '+str(group.gr_gid)+'); the drop-in hands it to the group at the next socket restart\n'
+                         +guidance)
+    return True
+
+
+def rendered_unit(root,home,user,bun_dir,text=None,profile=None,socket_group=None):
     """Rewrite the shipped unit for an installation. Refuses if its shape changed.
 
     The shipped file carries a server layout such as /opt/sbarbase. A deployment
     elsewhere must not be hand-edited, so the substitution is explicit and the
     anchors are checked first: a unit whose directives moved is not rewritten
-    blindly.
+    blindly. The engine lines follow the profile: under local-v1 the rendering is
+    byte for byte what it always was, and under podman-v1 the Docker daemon wiring
+    is replaced with the podman.socket wiring and the declared socket group.
     """
+    selected=docker_profile.from_environment() if profile is None else profile
     source=text if text is not None else SERVICE_UNIT.read_text()
     if not bun_dir:raise SystemExit('Bun directory is required: the service needs bun on PATH')
     validate_service_identity(user,home,bun_dir)
     for anchor in UNIT_ANCHORS:
         if anchor not in source:raise SystemExit('Shipped unit no longer contains '+repr(anchor)+'; refusing to render it blindly')
+    if selected.profile=='podman-v1':
+        for anchor in PODMAN_ENGINE_ANCHORS:
+            if anchor not in source:
+                raise SystemExit('Shipped unit no longer contains '+repr(anchor)+', which podman-v1 replaces; refusing to render it blindly')
+        if socket_group is None:socket_group=socket_group_for(selected)
+        else:socket_group=validated_socket_group(socket_group)
     rendered=(source
         .replace('Documentation=file:/opt/sbarbase/','Documentation=file:'+str(root)+'/')
         .replace('WorkingDirectory=/opt/sbarbase','WorkingDirectory='+str(root))
@@ -633,6 +741,12 @@ def rendered_unit(root,home,user,bun_dir,text=None):
         # 226/NAMESPACE, and the installation keeps every secret under
         # <checkout>/.secrets/upstream.
         .replace('ReadWritePaths=/opt/sbarbase','ReadWritePaths='+str(root)))
+    if selected.profile=='podman-v1':
+        rendered=(rendered
+            .replace(DOCKER_REQUIRES_LINE,'Requires='+PODMAN_SOCKET_UNIT)
+            .replace(DOCKER_AFTER_LINE,'After='+PODMAN_SOCKET_UNIT+' network-online.target')
+            .replace(DOCKER_ACCESS_COMMENT+'\nSupplementaryGroups=docker',
+                     PODMAN_ACCESS_COMMENT+'\nSupplementaryGroups='+socket_group))
     # The shipped layout IS /opt/sbarbase, so the check is the values the unit must
     # carry, not the absence of that literal: a unit rendered for the shipped
     # layout is a legitimate deployment, and a moved directive still refuses.
@@ -644,9 +758,22 @@ def rendered_unit(root,home,user,bun_dir,text=None):
               'ReadWritePaths='+str(root),
               'Documentation=file:'+str(root)+'/docs/guides/server-deployment.md',
               ':'+str(bun_dir),GUARD_LINE,LEFTOVER_LINE,'Environment=SBARBASE_GUARDED=1')
+    if selected.profile=='podman-v1':
+        expected=expected+('Requires='+PODMAN_SOCKET_UNIT,'After='+PODMAN_SOCKET_UNIT+' network-online.target',
+                           'SupplementaryGroups='+socket_group,PODMAN_ACCESS_COMMENT)
     for wanted in expected:
         if wanted not in rendered:
             raise SystemExit('Rendered unit does not carry '+repr(wanted)+'; refusing it')
+    if selected.profile=='podman-v1':
+        # The replacement is literal, so a Docker wiring line that escaped it while every
+        # expectation above passes (drifted or mixed source) must refuse. When the declared
+        # group itself is docker, the surviving directive line IS the expectation and only
+        # the comment guard can fire.
+        leftovers=[DOCKER_ACCESS_COMMENT]
+        if socket_group!='docker':leftovers.append('SupplementaryGroups=docker')
+        for leftover in leftovers:
+            if leftover in rendered:
+                raise SystemExit('Rendered unit still carries '+repr(leftover)+' under podman-v1; refusing it')
     # Read-only capability admission must be the first startup command, including restarts.
     admission='ExecStartPre=/bin/sh '+str(root)+'/deploy/host-preflight.sh --runtime'
     startup=[line for line in rendered.splitlines() if line.startswith('ExecStartPre=')]
@@ -689,6 +816,8 @@ def supervise(apply=False,service_user='sbarbase',home=None,bun_dir=None,evidenc
     """
     # Gate even render/verify: those steps create installation files.
     docker_profile.require_supported()
+    profile=docker_profile.from_environment()
+    socket_group=socket_group_for(profile)
     home=home or Path('/home')/service_user
     if bun_dir is None:
         found=shutil.which('bun')
@@ -696,7 +825,14 @@ def supervise(apply=False,service_user='sbarbase',home=None,bun_dir=None,evidenc
             raise SystemExit('bun is not on PATH: pass --bun-dir with the directory holding it '
                              '(a service does not inherit your shell PATH)')
         bun_dir=str(Path(found).parent)
-    rendered=rendered_unit(ROOT,home,service_user,bun_dir)
+    if profile.profile=='podman-v1':
+        # Before anything: the Podman socket handoff is an operator prerequisite this
+        # installer only checks (read-only) and prints the way back for. It never
+        # edits the socket unit and never changes group membership. The account is
+        # validated first: the guidance prints its name inside an operator command.
+        validate_service_identity(service_user,home,bun_dir)
+        podman_socket_prerequisites(profile,service_user,socket_group)
+    rendered=rendered_unit(ROOT,home,service_user,bun_dir,profile=profile,socket_group=socket_group)
     temporary=ROOT/'.lab'/'rendered-sbarbase.service'
     temporary.parent.mkdir(parents=True,exist_ok=True)
     temporary.write_text(rendered)
@@ -740,7 +876,8 @@ def supervise(apply=False,service_user='sbarbase',home=None,bun_dir=None,evidenc
               'installation_root':str(ROOT),'service_user':service_user,'home':str(home),'bun_dir':bun_dir,
               'rendered':rendered,'rendered_path':str(temporary),
               'verify':'passed' if verified else ('failed: '+(verify.stderr or verify.stdout).strip()),
-              'running_as_root':root_user,'applied':applied,'start_deferred':applied and defer_start,'console':console,'service_account':account,'install_commands':unit_commands(temporary),
+              'running_as_root':root_user,'applied':applied,'start_deferred':applied and defer_start,'console':console,'service_account':account,
+              'profile':profile.profile,'socket_group':socket_group,'install_commands':unit_commands(temporary),
               'run_at':datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
               'passed':bool(verified) and (not apply or applied)}
     out=Path(evidence_path) if evidence_path else ROOT/'docs'/'evidence'/'supervisor-unit.json'

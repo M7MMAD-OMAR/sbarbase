@@ -17,6 +17,7 @@ The owner server's installed revision is recorded in [current status](../referen
 | Headroom: on an empty server 4352 MiB available (1792 MiB for the database, Storage and management Auth containers plus a 2560 MiB reserve) and at least 2 CPU cores; more as environments are added. The preflight states the exact figure and refuses below it | The requirement is derived from the placement the next start runs: on an empty host the three system containers at their tier limits, afterwards every retained container at its own limits (each environment adds 512 MiB and 0.5 CPU of ceilings for its Auth and REST), plus the reserve, plus, on an installation that has been moved, the measured cost of the running source stage (`docs/evidence/source-stage-footprint.json`). CPU ceilings may add up to twice the cores after one core is kept for the host; the cgroup pressure gate refuses new work under real contention. The development host's retained split placement still needs 5888 MiB of limits plus the reserve. The preflight prints the composition, so a refusal names each term |
 | A service account that exists, holding the checkout | the unit runs as that account (`User=`), so `--apply` refuses an account that does not exist instead of installing a unit that cannot start. The shipped default is `sbarbase`; name the server's account with `--service-user`, `--home` and `--bun-dir` (also forwarded by `deploy/server-acceptance.sh`) |
 | Docker socket access for the service user | Admission pins the declared local Unix socket, default `/var/run/docker.sock`. Docker contexts, remote endpoints and Desktop are outside this candidate. Nondefault socket and data root must be declared consistently for the service and acceptance run; see the [host contract](../engineering/HOST-PREFLIGHT.md) |
+| For `SBARBASE_DOCKER_PROFILE=podman-v1`: the Podman socket handoff, as an operator step | Rootful Podman keeps `/run/podman` at mode 0700 and the socket at 0660 `root:root`, so neither the operator nor the service account reaches it out of the box. As root, install the drop-in `/etc/systemd/system/podman.socket.d/sbarbase.conf` with `[Socket]`, `DirectoryMode=0755` and `SocketGroup=<group>` (default `podman`, or the group declared in `SBARBASE_DOCKER_SOCKET_GROUP`), run `sudo systemctl daemon-reload` and `sudo systemctl restart podman.socket`, and add the service account to that group (`sudo usermod -aG <group> <user>`). The installer checks these read-only and prints the same lines when one is missing; it never edits the socket unit and never changes group membership |
 
 Pinned images are pulled by digest on install; no floating tags are used. See
 [upstream update policy](../engineering/UPSTREAM-UPDATE-POLICY.md) before changing any pin.
@@ -31,8 +32,11 @@ deploy/server-acceptance.sh --rehearse --bootstrap-file /path/to/operator.json
 ```
 
 Without `--rehearse` the same command runs the prerequisites and the preflight
-only. It refuses before touching anything when a prerequisite is missing (docker, bun,
-git, `/usr/bin/python3` 3.12+, native Linux daemon), when the bootstrap file is
+only. It refuses before touching anything when a prerequisite is missing (the
+engine prerequisites of the selected profile: `docker` and the native Linux
+daemon under `local-v1`, `podman` and the real Docker CLI with the
+`podman.socket` API socket under `podman-v1`, plus bun, git and
+`/usr/bin/python3` 3.12+), when the bootstrap file is
 not mode 600, or when the preflight reports a blocker, and it never prints a
 secret. The step-by-step sequence below is what it runs, for an operator who
 wants to drive each stage by hand.
@@ -94,6 +98,23 @@ account that does not exist on the host. Point it at a different layout with
 `--service-user`, `--home` and `--bun-dir`; the shipped unit is never hand-edited.
 `deploy/server-acceptance.sh` forwards the same three flags, so the one-command
 acceptance path can name the server's account too.
+
+Which engine lines the rendered unit carries follows `SBARBASE_DOCKER_PROFILE`.
+Under the default `local-v1` it keeps the shipped lines: `Requires=docker.service`,
+`After=docker.service network-online.target` and `SupplementaryGroups=docker`.
+Under `podman-v1` it carries `Requires=podman.socket`,
+`After=podman.socket network-online.target` and `SupplementaryGroups=<socket
+group>` (the declared `SBARBASE_DOCKER_SOCKET_GROUP`, default `podman`), and
+`supervise` first checks the Podman socket handoff from the prerequisites table
+above, printing the drop-in and the exact commands when a check fails. The
+socket group input is validated (letters, digits, underscore and dash, at most
+32 characters) and must name a group that exists. The temporary user unit of the
+supervised-path check carries none of these wiring lines: a user manager cannot
+require a system unit and cannot set supplementary groups, so it follows the
+profile through its forwarded declarations only. `podman-v1` is admitted source,
+not a supported installation: nothing under it is proven until the empty-server
+evidence of the migration plan's phase 6 exists (see the
+[host contract](../engineering/HOST-PREFLIGHT.md)).
 
 The unit carries what updates need ([upgrades](upgrades.md)):
 

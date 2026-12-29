@@ -6,10 +6,12 @@ import tempfile
 import unittest
 from host_test_fixture import IsolatedHostCase
 from unittest.mock import patch
+import docker_profile
 import install_server
 
 ROOT=Path(install_server.__file__).resolve().parent.parent
 TRACKED=ROOT/'docs'/'evidence'/'supervisor-unit.json'
+PODMAN_PROFILE=docker_profile.DockerProfile('/var/lib/containers/storage','/run/podman/podman.sock',False,'','podman-v1')
 
 
 def result(returncode=0,stdout=''):
@@ -261,6 +263,245 @@ class InstallGuardTests(IsolatedHostCase):
         self.assertIn('Not a substitute for the server acceptance run',evidence['scope'])
         self.assertNotIn('<rendered unit>',evidence['install_commands'][0])
         self.assertIn(evidence['rendered_path'],evidence['install_commands'][0])
+
+
+class PodmanRenderingTests(IsolatedHostCase):
+    """The engine lines follow the profile: podman-v1 carries the Podman socket wiring,
+    and local-v1 renders byte for byte what it always rendered."""
+
+    def render_local(self):
+        return install_server.rendered_unit(ROOT,Path('/srv/sbarbase'),'sbarbase','/srv/sbarbase/.bun/bin')
+
+    def render_podman(self,socket_group=None,text=None):
+        return install_server.rendered_unit(ROOT,Path('/srv/sbarbase'),'sbarbase','/srv/sbarbase/.bun/bin',
+                                            profile=PODMAN_PROFILE,socket_group=socket_group,text=text)
+
+    def test_podman_v1_replaces_the_engine_lines(self):
+        rendered=self.render_podman()
+        self.assertIn('Requires=podman.socket',rendered)
+        self.assertIn('After=podman.socket network-online.target',rendered)
+        self.assertIn('SupplementaryGroups=podman',rendered)
+        self.assertIn(install_server.PODMAN_ACCESS_COMMENT,rendered)
+        for gone in ('Requires=docker.service','After=docker.service network-online.target',
+                     'SupplementaryGroups=docker',install_server.DOCKER_ACCESS_COMMENT):
+            self.assertNotIn(gone,rendered)
+
+    def test_the_declared_socket_group_flows_into_the_unit(self):
+        rendered=self.render_podman(socket_group='ops_sockets-1')
+        self.assertIn('SupplementaryGroups=ops_sockets-1',rendered)
+        self.assertNotIn('SupplementaryGroups=podman\n',rendered)
+
+    def test_local_v1_keeps_the_shipped_engine_lines(self):
+        rendered=self.render_local()
+        self.assertIn('Requires=docker.service',rendered)
+        self.assertIn('After=docker.service network-online.target',rendered)
+        self.assertIn('SupplementaryGroups=docker',rendered)
+        self.assertIn(install_server.DOCKER_ACCESS_COMMENT,rendered)
+        self.assertNotIn('podman.socket',rendered)
+
+    def test_the_engine_lines_are_the_only_podman_v1_difference(self):
+        local=self.render_local().splitlines()
+        podman=self.render_podman().splitlines()
+        changed=[line for line in local if line not in podman]
+        self.assertEqual(sorted(changed),sorted([
+            'Requires=docker.service',
+            'After=docker.service network-online.target',
+            install_server.DOCKER_ACCESS_COMMENT.splitlines()[0],
+            install_server.DOCKER_ACCESS_COMMENT.splitlines()[1],
+            'SupplementaryGroups=docker']))
+
+    def test_the_startup_order_is_identical_under_both_profiles(self):
+        def startup(text):
+            return [line for line in text.splitlines() if line.startswith(('ExecStartPre=','ExecStart='))]
+        self.assertEqual(startup(self.render_local()),startup(self.render_podman()))
+
+    def test_a_podman_engine_directive_that_moved_still_refuses(self):
+        shipped=install_server.SERVICE_UNIT.read_text()
+        for broken in (shipped.replace('Requires=docker.service\n',''),
+                       shipped.replace('After=docker.service network-online.target\n',''),
+                       shipped.replace('SupplementaryGroups=docker\n','')):
+            with self.subTest(), self.assertRaisesRegex(SystemExit,'podman-v1 replaces'):
+                self.render_podman(text=broken)
+
+    def test_a_docker_line_that_survives_podman_rendering_refuses(self):
+        # Drifted source: the shipped wiring still renders, but a stray Docker group
+        # directive somewhere else survives the literal replacement while every
+        # expectation passes; the leftover guard is the refusal. And a block the
+        # replacement cannot reach (comment and directive swapped) refuses on the
+        # missing podman comment.
+        shipped=install_server.SERVICE_UNIT.read_text()
+        stray=shipped.replace('[Unit]\n','[Unit]\n# stray wiring drifted in\nSupplementaryGroups=docker # stray\n')
+        with self.assertRaisesRegex(SystemExit,'still carries'):
+            self.render_podman(text=stray)
+        swapped=shipped.replace(install_server.DOCKER_ACCESS_COMMENT+'\nSupplementaryGroups=docker',
+                                'SupplementaryGroups=docker\n'+install_server.DOCKER_ACCESS_COMMENT)
+        with self.assertRaisesRegex(SystemExit,"does not carry 'SupplementaryGroups=podman'"):
+            self.render_podman(text=swapped)
+
+
+class SocketGroupInputTests(IsolatedHostCase):
+    """SBARBASE_DOCKER_SOCKET_GROUP is one declared input for the unit line and the drop-in."""
+
+    def test_the_default_follows_the_profile(self):
+        local=docker_profile.DockerProfile('/var/lib/docker','/var/run/docker.sock',False,'','local-v1')
+        self.assertEqual(install_server.socket_group_for(local),'docker')
+        self.assertEqual(install_server.socket_group_for(PODMAN_PROFILE),'podman')
+
+    def test_a_declared_group_is_used_under_both_profiles(self):
+        local=docker_profile.DockerProfile('/var/lib/docker','/var/run/docker.sock',False,'','local-v1')
+        with patch.dict(os.environ,{install_server.SOCKET_GROUP_INPUT:'ops-1'}):
+            self.assertEqual(install_server.socket_group_for(local),'ops-1')
+            self.assertEqual(install_server.socket_group_for(PODMAN_PROFILE),'ops-1')
+
+    def test_an_invalid_group_input_is_refused(self):
+        for value in ('has space','a.dot','x'*33,'*'):
+            with self.subTest(value=value):
+                with patch.dict(os.environ,{install_server.SOCKET_GROUP_INPUT:value}), self.assertRaises(SystemExit):
+                    install_server.socket_group_for(PODMAN_PROFILE)
+                with self.assertRaises(SystemExit):
+                    install_server.validated_socket_group(value)
+
+
+class PodmanSocketPrerequisiteTests(IsolatedHostCase):
+    """The socket handoff checks are read-only and take injected lookups; every refusal
+    prints the exact drop-in and commands, because the installer edits no foreign unit."""
+
+    GROUP_GID=4242
+
+    def status(self,directory_mode=0o755,socket_gid=GROUP_GID):
+        def lookup(path):
+            path=str(path)
+            if path=='/run/podman':
+                return type('S',(),{'st_mode':0o040000|directory_mode,'st_gid':0})()
+            if path=='/run/podman/podman.sock':
+                return type('S',(),{'st_mode':0o140664,'st_gid':socket_gid})()
+            raise OSError(path+' does not exist')
+        return lookup
+
+    def group(self,members=('sbarbase',),gid=GROUP_GID):
+        return type('G',(),{'gr_gid':gid,'gr_mem':members})()
+
+    def check(self,**overrides):
+        values={'unit_state':lambda:'active','group_lookup':lambda name:self.group(),
+                'user_primary_group':lambda user:None,'socket_status':self.status()}
+        values.update(overrides)
+        return install_server.podman_socket_prerequisites(PODMAN_PROFILE,'sbarbase','podman',**values)
+
+    def assert_dropin_named(self,refusal):
+        for needle in (install_server.PODMAN_SOCKET_DROPIN,'[Socket]','DirectoryMode=0755','SocketGroup=podman',
+                       'sudo systemctl daemon-reload','sudo systemctl restart podman.socket',
+                       'sudo usermod -aG podman sbarbase','does not change the podman.socket unit'):
+            self.assertIn(needle,refusal,needle)
+
+    def test_every_prerequisite_present_passes(self):
+        self.assertTrue(self.check())
+
+    def test_primary_group_membership_counts_as_membership(self):
+        self.assertTrue(self.check(user_primary_group=lambda user:self.GROUP_GID,
+                                   group_lookup=lambda name:self.group(members=())))
+
+    def test_an_inactive_socket_unit_refuses_with_the_drop_in(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.check(unit_state=lambda:'inactive')
+        self.assertIn('needs the podman.socket unit active',str(raised.exception))
+        self.assertIn('systemctl is-active says "inactive"',str(raised.exception))
+        self.assert_dropin_named(str(raised.exception))
+
+    def test_a_missing_group_refuses_and_names_the_input(self):
+        def missing(name):raise KeyError(name)
+        with self.assertRaises(SystemExit) as raised:
+            self.check(group_lookup=missing)
+        self.assertIn(install_server.SOCKET_GROUP_INPUT,str(raised.exception))
+        self.assertIn('no existing group: podman',str(raised.exception))
+        self.assert_dropin_named(str(raised.exception))
+
+    def test_a_service_user_outside_the_group_refuses(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.check(user_primary_group=lambda user:None,group_lookup=lambda name:self.group(members=()))
+        self.assertIn('is not a member of the socket group podman',str(raised.exception))
+        self.assert_dropin_named(str(raised.exception))
+
+    def test_an_unsearchable_socket_directory_refuses(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.check(socket_status=self.status(directory_mode=0o700))
+        self.assertIn('is not searchable by the group',str(raised.exception))
+        self.assertIn('drwx------',str(raised.exception))
+        self.assert_dropin_named(str(raised.exception))
+
+    def test_a_socket_owned_by_another_group_refuses(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.check(socket_status=self.status(socket_gid=0))
+        self.assertIn('is owned by group id 0',str(raised.exception))
+        self.assertIn('not by podman',str(raised.exception))
+        self.assert_dropin_named(str(raised.exception))
+
+
+class PodmanSuperviseTests(IsolatedHostCase):
+    """supervise runs the read-only socket handoff checks before anything else under
+    podman-v1, and local-v1 stays exactly as it was."""
+
+    def evidence_path(self):
+        directory=tempfile.TemporaryDirectory();self.addCleanup(directory.cleanup)
+        return Path(directory.name)/'supervisor-unit.json'
+
+    def test_the_podman_checks_run_before_rendering_or_verification(self):
+        target=self.evidence_path()
+        order=[]
+        def prerequisites(profile,service_user,socket_group,**kwargs):
+            order.append('prerequisites')
+            self.assertEqual(profile.profile,'podman-v1')
+            self.assertEqual(socket_group,'ops-1')
+            return True
+        with patch.dict(os.environ,{'SBARBASE_DOCKER_PROFILE':'podman-v1',
+                                    install_server.SOCKET_GROUP_INPUT:'ops-1'}), \
+             patch.object(install_server,'podman_socket_prerequisites',side_effect=prerequisites), \
+             patch.object(install_server,'account_exists',return_value=False), \
+             patch.object(install_server,'run') as verify:
+            verify.side_effect=lambda command,check=True,**kwargs:(order.append(command),result())[1]
+            self.assertTrue(install_server.supervise(apply=False,evidence_path=target))
+        self.assertEqual(order[0],'prerequisites')
+        self.assertGreater(len(order),1)
+        self.assertIn('systemd-analyze',order[1])
+        evidence=json.loads(target.read_text())
+        self.assertEqual(evidence['profile'],'podman-v1')
+        self.assertEqual(evidence['socket_group'],'ops-1')
+        self.assertIn('SupplementaryGroups=ops-1',evidence['rendered'])
+        self.assertIn('Requires=podman.socket',evidence['rendered'])
+
+    def test_a_podman_refusal_stops_supervise_before_rendering_or_verification(self):
+        with patch.dict(os.environ,{'SBARBASE_DOCKER_PROFILE':'podman-v1'}), \
+             patch.object(install_server,'podman_socket_prerequisites',side_effect=SystemExit('podman socket handoff missing')), \
+             patch.object(install_server,'run') as verify:
+            with self.assertRaises(SystemExit):
+                install_server.supervise(apply=False,evidence_path=self.evidence_path())
+            verify.assert_not_called()
+
+    def test_an_account_that_is_not_a_plain_name_refuses_before_the_podman_checks(self):
+        # The socket guidance prints the account inside an operator command: a name that
+        # could carry another line refuses first, and no socket check runs for it.
+        target=self.evidence_path()
+        with patch.dict(os.environ,{'SBARBASE_DOCKER_PROFILE':'podman-v1'}), \
+             patch.object(install_server.shutil,'which',return_value='/usr/local/bin/bun'), \
+             patch.object(install_server,'podman_socket_prerequisites') as prerequisites, \
+             patch.object(install_server,'run') as verify:
+            for name in ('sbarbase\necho INJECTED','ops user','ops;id'):
+                with self.subTest(name=name), self.assertRaises(SystemExit) as raised:
+                    install_server.supervise(apply=False,service_user=name,evidence_path=target)
+                self.assertIn('--service-user must be a plain account name',str(raised.exception))
+            prerequisites.assert_not_called()
+            verify.assert_not_called()
+        self.assertFalse(target.exists())
+
+    def test_local_v1_supervise_never_runs_the_podman_checks(self):
+        target=self.evidence_path()
+        with patch.object(install_server,'podman_socket_prerequisites') as prerequisites, \
+             patch.object(install_server,'run') as verify:
+            verify.return_value=result()
+            self.assertTrue(install_server.supervise(apply=False,evidence_path=target))
+        prerequisites.assert_not_called()
+        evidence=json.loads(target.read_text())
+        self.assertEqual(evidence['profile'],'local-v1')
+        self.assertEqual(evidence['socket_group'],'docker')
 
 
 if __name__=='__main__':unittest.main()
