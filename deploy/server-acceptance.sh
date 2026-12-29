@@ -93,6 +93,28 @@ if [ -n "$DOCKER_HOST_ARG" ]; then
   printf 'note: docker steps use %s\n' "$DOCKER_HOST"
 fi
 
+# The engine profile decides the prerequisites below and the default socket.
+# host admission (the next step) refuses an undeclared profile with its own reason.
+PROFILE="${SBARBASE_DOCKER_PROFILE:-local-v1}"
+case "$PROFILE" in
+  local-v1) SOCKET_DEFAULT=/var/run/docker.sock ;;
+  podman-v1) SOCKET_DEFAULT=/run/podman/podman.sock ;;
+  *) fail "unknown SBARBASE_DOCKER_PROFILE: $PROFILE (declared values: local-v1, podman-v1)" ;;
+esac
+# One declared group on both sides of the socket handoff: the unit's
+# SupplementaryGroups= line and the podman.socket drop-in name the same group.
+SOCKET_GROUP="${SBARBASE_DOCKER_SOCKET_GROUP:-}"
+if [ -z "$SOCKET_GROUP" ]; then
+  if [ "$PROFILE" = "podman-v1" ]; then SOCKET_GROUP=podman; else SOCKET_GROUP=docker; fi
+fi
+case "$SOCKET_GROUP" in
+  *[!A-Za-z0-9_-]*) fail "SBARBASE_DOCKER_SOCKET_GROUP must be 1 to 32 letters, digits, underscores or dashes: $SOCKET_GROUP" ;;
+esac
+if [ "${#SOCKET_GROUP}" -gt 32 ]; then
+  fail "SBARBASE_DOCKER_SOCKET_GROUP must be 1 to 32 letters, digits, underscores or dashes: ${#SOCKET_GROUP} characters given"
+fi
+export SBARBASE_DOCKER_PROFILE SBARBASE_DOCKER_SOCKET_GROUP="$SOCKET_GROUP"
+
 # The installation's state belongs to an account, and its ownership model refuses
 # a process whose uid does not match the files it holds ("HBA ownership inode
 # mismatch"). So every step that touches the installation runs as that account,
@@ -114,7 +136,7 @@ run_as_installation() {
   local environment=("PATH=$PATH")
   if [ -n "${DOCKER_HOST:-}" ]; then environment+=("DOCKER_HOST=$DOCKER_HOST"); fi
   local name
-  for name in SBARBASE_DOCKER_PROFILE SBARBASE_DOCKER_SOCKET SBARBASE_DOCKER_DATA_ROOT; do
+  for name in SBARBASE_DOCKER_PROFILE SBARBASE_DOCKER_SOCKET SBARBASE_DOCKER_DATA_ROOT SBARBASE_DOCKER_SOCKET_GROUP; do
     if [ -n "${!name:-}" ]; then environment+=("$name=${!name}"); fi
   done
   sudo -u "$SERVICE_USER" -H env "${environment[@]}" "$@"
@@ -133,25 +155,46 @@ unit_control() {
 step "read-only host admission"
 sh "$REPO_ROOT/deploy/host-preflight.sh" --runtime || fail "host admission refused before prerequisites or rehearsal effects"
 # Carry the admitted canonical socket with its endpoint into the installation account.
-SBARBASE_DOCKER_SOCKET="$(readlink -e -- "${SBARBASE_DOCKER_SOCKET:-/var/run/docker.sock}")" || fail "admitted Docker socket no longer resolves"
+SBARBASE_DOCKER_SOCKET="$(readlink -e -- "${SBARBASE_DOCKER_SOCKET:-$SOCKET_DEFAULT}")" || fail "admitted Docker socket no longer resolves"
 export SBARBASE_DOCKER_SOCKET DOCKER_HOST="unix://$SBARBASE_DOCKER_SOCKET"
 
 step "prerequisites"
-for tool in docker bun git; do
+# The profile names the engine prerequisites: local-v1 probes the native Docker
+# daemon, podman-v1 needs the podman binary, the real Docker CLI (the
+# podman-docker shim is the wrong docker) and the podman.socket API socket.
+if [ "$PROFILE" = "podman-v1" ]; then
+  TOOLS="podman docker bun git"
+  PREREQ_NOTE="podman-v1 needs the podman binary, the real Docker CLI and the socket unit podman.socket; "
+else
+  TOOLS="docker bun git"
+  PREREQ_NOTE=""
+fi
+for tool in $TOOLS; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     if [ "$tool" = "bun" ] && [ -n "${SUDO_USER:-}" ]; then
       fail "bun is not on PATH: sudo replaces PATH with a secure default, so an installation under /home/$SUDO_USER is invisible. Pass --bun-dir, for example --bun-dir /home/$SUDO_USER/.bun/bin"
     fi
-    fail "$tool is not on PATH"
+    fail "$PREREQ_NOTE$tool is not on PATH"
   fi
   printf 'ok: %s %s\n' "$tool" "$("$tool" --version 2>/dev/null | head -1)"
 done
+if [ "$PROFILE" = "podman-v1" ] && docker --version 2>/dev/null | grep -q 'podman version'; then
+  fail "podman-v1 needs the real Docker CLI; the podman-docker shim on PATH is the wrong docker: its --version answers podman version. Put the real Docker client ahead of the shim on PATH"
+fi
 [ -x "$PYTHON" ] || fail "$PYTHON is missing; pass --python with a 3.12+ interpreter"
 "$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info>=(3,12) else 1)' \
   || fail "$PYTHON is older than 3.12; the lab runtime needs PEP 701 f-strings"
 printf 'ok: %s %s\n' "$PYTHON" "$("$PYTHON" -c 'import platform;print(platform.python_version())')"
-docker info --format '{{.Name}} {{.OSType}}' >/dev/null 2>&1 || fail "Docker daemon unavailable or not native Linux"
-printf 'ok: docker daemon %s\n' "$(docker info --format '{{.OSType}}')"
+if [ "$PROFILE" = "podman-v1" ]; then
+  # The real CLI pinned to the declared Podman socket, not an inherited DOCKER_HOST.
+  docker --host "unix://$SBARBASE_DOCKER_SOCKET" info --format '{{.Name}} {{.OSType}}' >/dev/null 2>&1 \
+    || fail "podman-v1 needs the Podman API socket through podman.socket answering the Docker CLI; docker --host unix://$SBARBASE_DOCKER_SOCKET info failed"
+  printf 'ok: podman-v1 daemon probe %s through %s\n' \
+    "$(docker --host "unix://$SBARBASE_DOCKER_SOCKET" info --format '{{.OSType}}')" "$SBARBASE_DOCKER_SOCKET"
+else
+  docker info --format '{{.Name}} {{.OSType}}' >/dev/null 2>&1 || fail "Docker daemon unavailable or not native Linux"
+  printf 'ok: docker daemon %s\n' "$(docker info --format '{{.OSType}}')"
+fi
 [ -f lab/install_server.py ] || fail "run this from the sbarbase checkout (lab/install_server.py missing)"
 [ -f deploy/sbarbase.service ] || fail "deploy/sbarbase.service missing"
 printf 'ok: repository at %s\n' "$REPO_ROOT"

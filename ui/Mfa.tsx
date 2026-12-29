@@ -17,20 +17,20 @@ function Authenticator({factors,onVerified,onCancel,enrollmentOnly=false}:{facto
   try {
    // Auth never returns a previously created secret, so remove an abandoned factor first.
    for(const factor of factors.filter(factor=>factor.status==='unverified'&&factor.factor_type==='totp')){
-    const result=await auth.auth.mfa.unenroll({factorId:factor.id});if(result.error){setError(mfaError(result.error));return;}
+    const result=await auth.mfa.unenroll({factorId:factor.id});if(result.error){setError(mfaError(result.error));return;}
    }
-   const {data,error}=await auth.auth.mfa.enroll({factorType:'totp',friendlyName:'Authenticator '+new Date().toISOString().slice(0,19),issuer:'Sbarbase'});
+   const {data,error}=await auth.mfa.enroll({factorType:'totp',friendlyName:'Authenticator '+new Date().toISOString().slice(0,19),issuer:'Sbarbase'});
    if(error)setError(mfaError(error));else if(data){setEnrollment(data);setSelected(data.id);}
   }catch{setError('Unable to reach the server. Try again.');}finally{setBusy(false);}
  }
  async function submit(event:FormEvent){event.preventDefault();if(busy)return;setError('');
   if(!/^\d{6}$/.test(code)){setError('Enter the six digit code from your authenticator.');return;}
   setBusy(true);
-  try{const {error}=await auth.auth.mfa.challengeAndVerify({factorId:selected,code});if(error)setError(mfaError(error));else{setCode('');setEnrollment(undefined);onVerified();}}
+  try{const {error}=await auth.mfa.challengeAndVerify({factorId:selected,code});if(error)setError(mfaError(error));else{setCode('');setEnrollment(undefined);onVerified();}}
   catch{setError('Unable to reach the server. Try again.');}finally{setBusy(false);}
  }
  async function cancel(){
-  if(enrollment){setBusy(true);const {error}=await auth.auth.mfa.unenroll({factorId:enrollment.id});setBusy(false);if(error){setError(mfaError(error));return;}}
+  if(enrollment){setBusy(true);const {error}=await auth.mfa.unenroll({factorId:enrollment.id});setBusy(false);if(error){setError(mfaError(error));return;}}
   setEnrollment(undefined);setCode('');onCancel?.();
  }
  return <section aria-labelledby="mfa-title">
@@ -52,13 +52,13 @@ function Authenticator({factors,onVerified,onCancel,enrollmentOnly=false}:{facto
 export function MfaGate({onVerified}:{onVerified:()=>void}){
  const [factors,setFactors]=useState<Factor[]>(),[error,setError]=useState(''),[version,setVersion]=useState(0);
  useEffect(()=>{let active=true;
-  auth.auth.mfa.listFactors().then(({data,error})=>{if(active){if(error)setError(mfaError(error));else setFactors(data.all);}}).catch(()=>{if(active)setError('Unable to reach the server. Try again.');});
+  auth.mfa.listFactors().then(({data,error})=>{if(active){if(error)setError(mfaError(error));else setFactors(data.all);}}).catch(()=>{if(active)setError('Unable to reach the server. Try again.');});
   return()=>{active=false;};
  },[version]);
  return <main className="auth-layout mfa-layout"><section className="auth-main"><Brand/><div className="login-panel">
   {factors?<Authenticator factors={factors} onVerified={onVerified}/>:error?<><ErrorMessage message={error}/><button onClick={()=>{setError('');setVersion(value=>value+1);}}>Try again</button></>:<Loading/>}
   <p className="account-note">Lost access to every authenticator? Contact your installation owner for account recovery.</p>
-  <button onClick={()=>void auth.auth.signOut({scope:'local'})}>Sign out</button>
+  <button onClick={()=>void auth.signOut({scope:'local'})}>Sign out</button>
  </div></section></main>;
 }
 
@@ -66,16 +66,16 @@ export function MfaSettings(){
  const policy=useData(signal=>managementPolicy(undefined,signal),[]);
  const [policyTarget,setPolicyTarget]=useState<boolean>(),[policyError,setPolicyError]=useState('');
  const [factors,setFactors]=useState<Factor[]>(),[adding,setAdding]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
- async function load(){const {data,error}=await auth.auth.mfa.listFactors();if(error)setError(mfaError(error));else setFactors(data.all);}
+ async function load(){const {data,error}=await auth.mfa.listFactors();if(error)setError(mfaError(error));else setFactors(data.all);}
  useEffect(()=>{void load().catch(()=>setError('Unable to reach the server. Try again.'));},[]);
  async function remove(factor:Factor){
   if(busy)return;setBusy(true);setError('');
-  try {const {error}=await auth.auth.mfa.unenroll({factorId:factor.id});if(error)setError('The authenticator could not be removed. Verify your session and check the installation MFA policy.');
-   else{await auth.auth.refreshSession();await load();}}
+  try {const {error}=await auth.mfa.unenroll({factorId:factor.id});if(error)setError('The authenticator could not be removed. Verify your session and check the installation MFA policy.');
+   else{await auth.refreshSession();await load();}}
   catch{setError('Unable to reach the server. Try again.');}finally{setBusy(false);}
  }
  if(!factors)return error?<ErrorMessage message={error}/>:<Loading/>;
- if(policyTarget!==undefined)return <><p>Verify a current code to {policyTarget?'require MFA for this installation':'allow password sign-in for accounts without MFA'}. This ends all console and dashboard sessions.</p><ErrorMessage message={policyError}/><Authenticator factors={factors} onCancel={()=>setPolicyTarget(undefined)} onVerified={()=>{void managementPolicy(policyTarget).then(()=>auth.auth.signOut({scope:'local'})).catch(error=>setPolicyError((error as Error).message));}}/></>;
+ if(policyTarget!==undefined)return <><p>Verify a current code to {policyTarget?'require MFA for this installation':'allow password sign-in for accounts without MFA'}. This ends all console and dashboard sessions.</p><ErrorMessage message={policyError}/><Authenticator factors={factors} onCancel={()=>setPolicyTarget(undefined)} onVerified={()=>{void managementPolicy(policyTarget).then(()=>auth.signOut({scope:'local'})).catch(error=>setPolicyError((error as Error).message));}}/></>;
  if(adding)return <Authenticator enrollmentOnly factors={factors} onVerified={()=>{setAdding(false);void load();}} onCancel={()=>{setAdding(false);void load();}}/>;
  const verified=factors.filter(factor=>factor.factor_type==='totp'&&factor.status==='verified');
  return <section><h1>Account security</h1><p>Protect your account with an authenticator. You can add a spare and keep it in a separate safe place.</p>

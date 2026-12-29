@@ -66,7 +66,7 @@ test('a download hands back the bytes and the file name, and a refusal carries t
 
 test('a download refreshes an expired token once, like every other call',async()=>{
  const {download,auth}=await load();
- (auth.auth as any).refreshSession=async()=>({data:{session:{access_token:'fresh'}},error:null});
+ (auth as any).refreshSession=async()=>({data:{session:{access_token:'fresh'}},error:null});
  const file=await withFetch([new Response('',{status:401}),new Response('zip',{status:200,headers:{'content-disposition':'attachment; filename="a.zip"'}})],async calls=>{
   const value=await download('stale')('/x');expect(calls.map(call=>call.authorization)).toEqual(['Bearer stale','Bearer fresh']);return value;});
  expect(file.filename).toBe('a.zip');

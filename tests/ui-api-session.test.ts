@@ -12,9 +12,9 @@ function run(first:number[],refresh:'new'|'same'|'fail'){
   const real=globalThis.fetch;
   globalThis.fetch=(async(_url:any,init:any)=>{calls.push(init.headers.authorization);
    const status=first[calls.length-1]??200;return Response.json({ok:true},{status});}) as any;
-  (auth.auth as any).refreshSession=async()=>refresh==='fail'?{data:{session:null},error:new Error('refused')}:
+  (auth as any).refreshSession=async()=>refresh==='fail'?{data:{session:null},error:new Error('refused')}:
    {data:{session:{access_token:refresh==='new'?'fresh':'stale'}},error:null};
-  (auth.auth as any).signOut=async()=>{signedOut++;return {error:null};};
+  (auth as any).signOut=async()=>{signedOut++;return {error:null};};
   try {
    const result=await api('stale')('/organizations').then(value=>({value}),error=>({error:(error as Error).message}));
    return {calls,signedOut,result};
