@@ -1,6 +1,6 @@
 # Podman compatibility, measured: the phase 1 table
 
-Recorded 2026-12-29. This is the output that phase 1 of the [Podman engine plan](plans/2026-12-29-podman-engine-plan.md) calls for: one row per Docker CLI verb, flag and engine field the controller uses, with the answer measured from rootful Podman through its Docker-compatible socket. Every later phase of that plan reads this table. The controller's side of each row (the code site and the field it reads) comes from the same day's source inventory, kept with the probes at `~/.cache/podman-migration-sbarbase/docker-inventory.md` on the workstation; its line numbers refer to main at 1d42058 and may be off by a line or two here, so sites are cited as approximate.
+Recorded 2026-12-29. This is the output that phase 1 of the [Podman engine plan](plans/2026-12-29-podman-engine-plan.md) calls for: one row per Docker CLI verb, flag and engine field the controller uses, with the answer measured from rootful Podman through its Docker-compatible socket. Every later phase of that plan reads this table. The controller's side of each row (the code site and the field it reads) comes from the same day's source inventory, [docker-inventory.md](../evidence/podman-compatibility-2026-12-29/docker-inventory.md); its line numbers refer to main at 1d42058 and may be off by a line or two here, so sites are cited as approximate.
 
 Standing caveat, carried from the plan: nothing under `podman-v1` is proven until the empty-server evidence of phase 6 exists. This table measures behaviour on one machine on one day, not support.
 
@@ -16,9 +16,9 @@ Standing caveat, carried from the plan: nothing under `podman-v1` is proven unti
 | Objects | probes created, inspected and removed only `sbr-probe-*` containers, networks, volumes and one nft table; each probe ends with a leftover count of zero |
 | Privilege | probes ran the CLI through `sudo env -i` with 15 to 40 second timeouts, so every answer is the rootful engine's |
 
-Evidence names below map to the files in section 11: `probe` = podman-probe.out, `probe2` = podman-probe2.out, `probe3` = podman-probe3.out, `verb` = podman-verb-probe.out, `verb2` = podman-verb-probe2.out, `net` = podman-net-probe.out, `runtime` = podman-runtime-probe.out, `units` = podman-units.out, `preflight` = podman-preflight-run.out, `build-names` = podman-build-short-names.out, `build-forms` = podman-build-forms.out.
+Evidence names below map to the files of [the evidence directory](../evidence/podman-compatibility-2026-12-29/README.md), listed in section 11: `probe` = podman-probe.out, `probe2` = podman-probe2.out, `probe3` = podman-probe3.out, `verb` = podman-verb-probe.out, `verb2` = podman-verb-probe2.out, `net` = podman-net-probe.out, `runtime` = podman-runtime-probe.out, `units` = podman-units.out, `preflight` = podman-preflight-run.out, `build-names` = podman-build-short-names.out, `build-forms` = podman-build-forms.out.
 
-Two passes exist and disagree in one place. The first pass had a probe bug: its r1 container asked the device throttle flags with `/dev/null` as the device and the engine answered `container create: /dev/null: not a block device` (verb, line 2), so r1 never existed. Every FAIL line naming `sbr-probe-r1` in `verb` (logs, stats, update, cp, the exec that reads the copied file) is a consequence of that probe bug, not an engine answer. The targeted second pass (`verb2`, `net`) re-ran the full flag set with the real block device behind the graph root (`/dev/mapper/fedora-root` to `/dev/dm-0`) and is authoritative for the flag set, stats, update, cp, logs, error texts and network options. The first pass also ran while `podman.socket` was being enabled, so its permission denied lines are the socket not yet reachable, not engine facts (`probe`); trust `probe2` for `docker info`. The `preflight` probe ran `deploy/host-preflight.sh` from the admission worktree (branch `feat/podman-admission`), the branch that adds the `podman-v1` rows to [HOST-PREFLIGHT.md](HOST-PREFLIGHT.md) when it merges; that contract owns the admission decision, this table stays with the measured facts. The net probe enabled br_netfilter and left it loaded (its nft table was removed; the sysctl stays until reboot).
+Two passes exist and disagree in one place. The first pass had a probe bug: its r1 container asked the device throttle flags with `/dev/null` as the device and the engine answered `container create: /dev/null: not a block device` (verb, line 2), so r1 never existed. Every FAIL line naming `sbr-probe-r1` in `verb` (logs, stats, update, cp, the exec that reads the copied file) is a consequence of that probe bug, not an engine answer. The targeted second pass (`verb2`, `net`) re-ran the full flag set with the real block device behind the graph root (`/dev/mapper/fedora-root` to `/dev/dm-0`) and is authoritative for the flag set, stats, update, cp, logs, error texts and network options. The first pass also ran while `podman.socket` was being enabled, so its permission denied lines are the socket not yet reachable, not engine facts (`probe`); trust `probe2` for `docker info`. The `preflight` probe ran `deploy/host-preflight.sh` from the admission change that adds the `podman-v1` rows to [HOST-PREFLIGHT.md](HOST-PREFLIGHT.md); that contract owns the admission decision, this table stays with the measured facts. The net probe enabled br_netfilter and left it loaded (its nft table was removed; the sysctl stays until reboot).
 
 ## 2. `docker info` through the Podman socket
 
@@ -55,7 +55,7 @@ Other info reads of the inventory:
 | `docker version` (unused by the code, inventory row 58) | client 29.8.2, server 6.2.1, api 1.44, min api 1.24, 4 components (`probe2`) | every version answer is the Podman version |
 | `info --format '{{.IndexServerAddress}}'` | empty string (`probe2`) | registry metadata reads stay empty |
 | the podman-docker shim on `info` | exits 125 with a Go template error on `.OSType`; `version --format {{.Server.Version}}` through the shim answers 6.2.1 (`probe`, `probe2`) | the preflight keeps the real CLI and already refuses the shim as `docker_cli_unsupported` (`preflight`) |
-| the whole preflight, host mode | main's preflight refused as local-v1 (`docker_probe_unavailable`) and refused the podman-v1 name (`unknown_docker_profile`) (`probe3`); the admission branch's preflight passes podman-v1 host mode exit 0, refuses local-v1 with `daemon_architecture_unvalidated`, refuses the shim, and refuses podman-v1 with the Docker defaults left in place (`configured_path_unavailable`) (`preflight`) | the podman-v1 admission rows live on the admission branch, not here |
+| the whole preflight, host mode | main's preflight refused as local-v1 (`docker_probe_unavailable`) and refused the podman-v1 name (`unknown_docker_profile`) (`probe3`); the admission change's preflight passes podman-v1 host mode exit 0, refuses local-v1 with `daemon_architecture_unvalidated`, refuses the shim, and refuses podman-v1 with the Docker defaults left in place (`configured_path_unavailable`) (`preflight`) | the podman-v1 admission rows live in the host contract, not here |
 | preflight runtime mode, as the controller runs it | refused `controller_data_root_access_mismatch` outside a container, as expected (`preflight`) | the controller self admission beyond this point is unmeasured |
 
 ## 3. CLI verbs and flags, inventory rows 1 to 62
@@ -197,7 +197,7 @@ Measured on the full flag set container of `verb2` r1 and on `probe3`'s enforcem
 
 The cgroup path is `/machine.slice/libpod-<64 hex>.scope/container`, read from the container's host pid (`probe3`, `verb2`).
 
-Security shape, measured: `AppArmorProfile` empty (`verb2` r1); `--runtime runc` accepted on create and `HostConfig.Runtime` still reads `oci` (`runtime`); on the SELinux enforcing host a confined container reaches `/run/podman/podman.sock` only with `--security-opt label=disable`, while the plain, `:Z` and `ro,Z` socket mounts are all permission denied (`probe3`); the `:Z` attempt relabels the socket file itself to `container_file_t:s0:c898,c999`, a measured side effect (`probe3`); a checkout bind reads with `:Z` and reads read-only with `ro,Z` (`probe3`). `label=disable` is therefore what the controller's own container must run with, which the admission branch encodes as `compose.podman.yaml`'s `security_opt` (`preflight`).
+Security shape, measured: `AppArmorProfile` empty (`verb2` r1); `--runtime runc` accepted on create and `HostConfig.Runtime` still reads `oci` (`runtime`); on the SELinux enforcing host a confined container reaches `/run/podman/podman.sock` only with `--security-opt label=disable`, while the plain, `:Z` and `ro,Z` socket mounts are all permission denied (`probe3`); the `:Z` attempt relabels the socket file itself to `container_file_t:s0:c898,c999`, a measured side effect (`probe3`); a checkout bind reads with `:Z` and reads read-only with `ro,Z` (`probe3`). `label=disable` is therefore what the controller's own container must run with, which the admission change encodes as `compose.podman.yaml`'s `security_opt` (`preflight`).
 
 ## 6. Networks and firewall
 
@@ -221,14 +221,14 @@ Buildah is the builder behind `docker build` through the socket (`verb`, STEP li
 
 | Form | Measured | Verdict |
 |---|---|---|
-| the unchanged Dockerfile's `COPY --from=oven/bun:1.3.14@sha256:...` (short name plus digest) | failed, exit 125: `no stage or image found with that name`, while that image was absent from the local store (`build-names`) | refused |
+| the unchanged Dockerfile's `COPY --from=oven/bun:1.3.14@sha256:...` (short name plus digest) | failed, exit 125: `no stage or image found with that name`, while that image was absent from the local store (`build-names`); the same file built, exit 0 through nine steps, once the store held the pinned images (`build-warm`) | depends on the store |
 | fully qualified `COPY --from=docker.io/oven/bun:1.3.14@sha256:...` and the digest-only form | both built, same image id (`build-forms` fq rows) | same |
 | `COPY --from=<stage alias>` where the stage is `FROM <digest-only ref> AS bun` | failed, exit 125: `COPY --from=bun: no stage or image found with that name` (`build-forms` fq-named-stage) | refused |
 | `COPY --from=docker.io/library/docker:29-cli@sha256:...` | built (`build-forms` fq-docker-cli) | same |
 | `COPY --chmod=0755` | built (`build-forms` copy-chmod; `verb` STEP 2/3) | same |
 | `ADD --checksum=sha256:... https://...` (about Dockerfile:13; Dockerfile:12 at main 1d42058 per the inventory) | not measured: no probe output contains an ADD line | not measured |
 
-No output shows a warm-store short-name `COPY --from` succeeding; the cold refusal is the measured fact, and the pins are fully qualified since the control image fix (Dockerfile:9-10 now build on both builders, as the plan records). The `ADD --checksum` line is the compose build probe's business (plan phase 1) and stays open.
+The cold refusal is one half of the measurement. The independent review of the build fix rebuilt the byte-exact main Dockerfile on the same machine after root's store held the pinned images, again without a TTY, and it exited 0 through all nine steps (`build-warm`, [the review's record](../evidence/podman-compatibility-2026-12-29/podman-build-warm-store-review.md)). So without a TTY Buildah fails a short name it cannot confirm, which is the case while the image is absent from the local store, and the fully qualified spelling depends on neither the local store nor a TTY. The pins are fully qualified since the control image fix (pull request 30). The `ADD --checksum` line is the compose build probe's business (plan phase 1) and stays open.
 
 ## 8. systemd units and sockets
 
@@ -248,17 +248,17 @@ What an installation must build in phase 2 (prerequisites, not an install guide)
 
 ## 9. Engine assumptions of the controller
 
-The inventory's assumptions (a) to (h), each with its measured verdict. Phase 3 owns the fix unless the admission branch already answered it.
+The inventory's assumptions (a) to (h), each with its measured verdict. Phase 3 owns the fix unless the admission change already answered it.
 
 | Assumption | Measured verdict | Owner |
 |---|---|---|
 | (a) the daemon `ID` is stable identity | Confirmed false: a different UUID on every call (`verb` two calls, `probe2`, raw API). The preflight's token check passes; the block device cache key (about lab/resource_policy.py:377-388) never hits; the "same daemon" digests (about lab/storage_native_authority.py:404-417) and the verify `--daemon-id` chain cannot bind identity | phase 3 replaces daemon identity in receipts and evidence |
 | (b) the data root is `/var/lib/docker` and the driver allowlist | Measured: `DockerRootDir` is `/var/lib/containers/storage`, `Driver` is `overlay` (outside local-v1's list, admitted for podman-v1), `DriverStatus` carries the xfs `Supports d_type=true` rows the check reads; the device behind the root resolves (`/dev/mapper/fedora-root` to `/dev/dm-0`) and the io limits applied on `252:0` (`probe2`, `verb2`) | admission answered it; phase 3 moves `VOLUME_ROOT` and the second watched filesystem |
-| (c) cgroup paths and the controller regex | Measured: containers live at `/machine.slice/libpod-<id>.scope/container` (`probe3`, `verb2`); the docker-only regex (about lab/docker_profile.py:150-160) cannot match it, so `controller_identity_ambiguous` follows (implied by the path, not run); kept_runtime's credit paths (about lab/kept_runtime.py:199-202) would credit 0, the strict side (implied). `CgroupnsMode` reads `private` by default and pressure files are readable via exec, so pressure admission works as written (`probe3`, `verb`) | admission branch validates the libpod scope form; phase 3 fixes the regex and credit paths |
+| (c) cgroup paths and the controller regex | Measured: containers live at `/machine.slice/libpod-<id>.scope/container` (`probe3`, `verb2`); the docker-only regex (about lab/docker_profile.py:150-160) could not match it (`controller_identity_ambiguous` implied by the path, not run); kept_runtime's credit paths (about lab/kept_runtime.py:199-202) would credit 0, the strict side (implied). `CgroupnsMode` reads `private` by default and pressure files are readable via exec, so pressure admission works as written (`probe3`, `verb`) | the admission change validates the controller's own libpod scope under podman-v1; phase 3 fixes kept_runtime's credit paths |
 | (d) image identity and absence texts | Measured: `RepoDigests` carries the registry-qualified pinned digest, so `resolved_id` admits (`probe3`); absence says `no such image: <ref>: image not known` on `--pull=never` (`verb`) and `failed to find image <ref>: <ref>: No such image` on image inspect (`verb2`); neither matches `is_missing`'s exact Docker text (about lab/image_identity.py:82-91), so until widened every missing pin becomes `inspection_failure` instead of a pull | phase 3 widens the matcher |
 | (e) labels and name conventions | Measured same: labels round-trip on containers, networks and volumes; key-only and value label filters, anchored `^/name$` filters all work (`verb`). The compose project and service labels are unmeasured (no compose up) | phase 4 triages the compose label check (about lab/docker_profile.py:110-112) |
 | (f) restart after reboot | Measured: owned services are created without a restart flag by design; `podman-restart.service` exists, disabled by default, filtering `should-start-on-boot` (`units`); `restart: unless-stopped` renders through compose config (`probe3`, `preflight`); the reboot itself not measured | phase 2 enables the unit and rewrites the service dependency; phase 6 proves the reboot |
-| (g) security expectations | Measured: `SecurityOptions` are `name=seccomp,profile=default` plus `name=selinux`, no cgroupns entry (`probe2`); `DefaultRuntime` crun with `HostConfig.Runtime` reading `oci` whatever started the container, also after explicit `--runtime runc` (`runtime`); `AppArmorProfile` empty (`verb2`); the hardening flags of the tenant tiers accepted (`verb2` r1); the confined controller needs `label=disable` (`probe3`) | admission branch rewrote the checks; phase 3 aligns the controller self profile (about lab/docker_profile.py:126-136) with oci and label=disable |
+| (g) security expectations | Measured: `SecurityOptions` are `name=seccomp,profile=default` plus `name=selinux`, no cgroupns entry (`probe2`); `DefaultRuntime` crun with `HostConfig.Runtime` reading `oci` whatever started the container, also after explicit `--runtime runc` (`runtime`); `AppArmorProfile` empty (`verb2`); the hardening flags of the tenant tiers accepted (`verb2` r1); the confined controller needs `label=disable` (`probe3`) | the admission change rewrote the daemon checks and the controller self profile (`oci`, `label=disable`); phase 3 keeps the rest of the controller aligned with what the empty-server evidence shows |
 | (h) daemon level behaviours | Measured: stats formats identical and `update --pids-limit` works (`verb2`); logs fine; `system df` has the Build Cache row (`verb`); `builder prune --force` answers Not Found (`verb2`); `events` unused (inventory); whole-daemon `network ls -q` enumeration works (`verb`); there is no daemon to restart, so live-restore assumptions are vacuous | phase 3 owns builder prune and the (a) bound evidence |
 
 ## 10. Not measured and open questions
@@ -267,9 +267,9 @@ The inventory's open questions (section 6, 18 items), with where each stands aft
 
 | Inventory question | Where it stands |
 |---|---|
-| 1, the 20 field template on Podman | Answered, section 2: renders 20 lines; the booleans and names differ; the admission branch decided the rows |
+| 1, the 20 field template on Podman | Answered, section 2: renders 20 lines; the booleans and names differ; the admission change decided the rows |
 | 2, the per-call daemon `ID` | Measured differs; what replaces daemon identity in receipts is a phase 3 design question, still open |
-| 3, the controller cgroup identity | Path measured; the regex fix is on the admission branch; kept_runtime's credit paths stay phase 3 |
+| 3, the controller cgroup identity | Path measured; the regex fix is in the admission change; kept_runtime's credit paths stay phase 3 |
 | 4, `enable_icc=false` and bridge names | Measured: option dropped, bridge name honoured, defaults `podman<N>`; the functions_egress fix is phase 3 |
 | 5, `is_missing` texts | Measured; both Podman texts recorded, phase 3 widens |
 | 6, the real CLI against the socket | Measured: the 20 line template passes through the real CLI; the shim cannot (section 2) |
@@ -304,19 +304,20 @@ What the probes left open, beyond the inventory's list:
 
 ## 11. Sources
 
-All on the workstation under `/home/sbarah/.cache/podman-migration-sbarbase/`, written 2026-12-29:
+All in [docs/evidence/podman-compatibility-2026-12-29](../evidence/podman-compatibility-2026-12-29/README.md), written 2026-12-29; the evidence names used above in bold:
 
-- `probes/podman-probe.out`: first pass; brought up `podman.socket`, measured the shim and the rootless facts; its engine answers are superseded by probe2 and its r1 never started.
-- `probes/podman-probe2.out`: the rootful socket, the raw API JSON, the 20 field format through the real CLI, the read only verbs, the shim, the rootless facts and the storage mount.
-- `probes/podman-probe3.out`: limits enforced in the container cgroup, image identity, the SELinux socket and checkout cases, main's preflight answer, podman-compose config.
-- `probes/podman-verb-probe.out`: the targeted verb pass; r1 lost to the `/dev/null` probe bug; networks, volumes, exec, inspect formats, ps, lifecycle, info, system, build.
-- `probes/podman-verb-probe2.out`: the authoritative second pass: the full flag set on a real container, stats, update, cp, logs, the classified error texts, the four network option forms, connect and disconnect.
-- `probes/podman-net-probe.out`: cross network isolation, host nftables visibility of routed traffic, br_netfilter absent then enabled, named bridges, cleaned nft table.
-- `probes/podman-runtime-probe.out`: crun 1.31 package facts, `HostConfig.Runtime` reading `oci` under default, `--runtime crun` and `--runtime runc`.
-- `probes/podman-units.out`: the three systemd units verbatim, the 0700 `/run/podman`, the 0660 socket, the absent drop-in directories.
-- `probes/podman-preflight-run.out`: the admission branch's preflight and compose plugin v5.8.1 against the Podman socket.
-- `probes/podman-build-short-names.out`: the unchanged Dockerfile failing under Buildah at a short-name `COPY --from` with the image absent from the store.
-- `probes/podman-build-forms.out`: the fully qualified, digest-only, stage alias and chmod build forms.
-- `probes/podman-*` (without extension): the probe scripts themselves, showing the exact argv of every row above.
+- `probe`: `podman-probe.out`, the first pass; brought up `podman.socket`, measured the shim and the rootless facts; its engine answers are superseded by probe2 and its r1 never started.
+- `probe2`: `podman-probe2.out`, the rootful socket, the raw API JSON, the 20 field format through the real CLI, the read only verbs, the shim, the rootless facts and the storage mount.
+- `probe3`: `podman-probe3.out`, limits enforced in the container cgroup, image identity, the SELinux socket and checkout cases, main's preflight answer, podman-compose config.
+- `verb`: `podman-verb-probe.out`, the targeted verb pass; r1 lost to the `/dev/null` probe bug; networks, volumes, exec, inspect formats, ps, lifecycle, info, system, build.
+- `verb2`: `podman-verb-probe2.out`, the authoritative second pass: the full flag set on a real container, stats, update, cp, logs, the classified error texts, the four network option forms, connect and disconnect.
+- `net`: `podman-net-probe.out`, cross-network isolation, host nftables visibility of routed traffic, br_netfilter absent then enabled, named bridges, the cleaned nft table.
+- `runtime`: `podman-runtime-probe.out`, crun 1.31 package facts, `HostConfig.Runtime` reading `oci` under the default, `--runtime crun` and `--runtime runc`.
+- `units`: `podman-units.out`, the three systemd units verbatim, the 0700 `/run/podman`, the 0660 socket, the absent drop-in directories.
+- `preflight`: `podman-preflight-run.out`, the admission change's preflight and the Compose plugin v5.8.1 against the Podman socket.
+- `build-names`: `podman-build-short-names.out`, the unchanged Dockerfile failing under Buildah at a short-name `COPY --from` with the image absent from the store.
+- `build-warm`: `podman-build-warm-store-review.md`, the same file building once the store held the images (a review observation, not a probe script).
+- `build-forms`: `podman-build-forms.out`, the fully qualified, digest-only, stage alias and chmod build forms.
+- The probe scripts themselves are the files of the same names without extension, showing the exact argv of every row above.
 - `docker-inventory.md`: the source inventory, rows 1 to 62, fields, assumptions (a) to (h) and the open questions.
-- The plan's phase 1: docs/engineering/plans/2026-12-29-podman-engine-plan.md; the admission decision: docs/engineering/HOST-PREFLIGHT.md, podman-v1 rows on branch `feat/podman-admission`.
+- The plan's phase 1: [the Podman engine plan](plans/2026-12-29-podman-engine-plan.md); the admission decision: [the host contract](HOST-PREFLIGHT.md).
