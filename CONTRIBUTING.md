@@ -27,6 +27,16 @@ Every change goes through the same five steps. Small changes pass through them q
 4. **Review adversarially.** Runtime changes get a second reviewer, person or agent, whose job is to break the change: crash it half way, run it twice, run it as the wrong user, on a partition instead of a disk, with the port taken. Record what they found and what was fixed. Several defects in this repository were found only this way or only by running the documented command on an empty machine.
 5. **Update the docs in the same change.** The page that explains the area ([docs/README.md](docs/README.md) maps them), the numbers in [docs/reference/status.md](docs/reference/status.md) and the readiness row in [docs/reference/deployment-readiness.md](docs/reference/deployment-readiness.md) when a claim changes. The Arabic page (`.ar.md`) is updated in the same change; `lab/test_docs_bilingual.py` checks the pairs. `lab/test_docs_links.py` fails on a broken link or a long dash; `lab/test_doc_references.py` fails when a runbook names a script or evidence file that does not exist.
 
+### The local release check
+
+`sh scripts/release-check.sh` runs every source suite from the repository root, in order and stopping at the first failure: the frozen installs, both typechecks, the UI build, `bun test`, the website build and tests, and the Python unit tests. `--quick` limits the Python part to the suites that need no Docker and no git metadata. The pre-push hook is opt-in: `sh scripts/install-git-hooks.sh` points this checkout's `core.hooksPath` at `.githooks`, pushes of `main` or a tag then run the quick check first, and `SBARBASE_SKIP_HOOK=1` skips it for one push. A release bumps the version in one step: `/usr/bin/python3 scripts/bump-version.py 0.13.12` sets `package.json`, `release.json` and `deploy/capabilities/registry.json` together, and `--check` reports a disagreement. See [the engineering note](docs/engineering/LOCAL-RELEASE-CHECK.md).
+
+```bash
+sh scripts/release-check.sh --quick
+sh scripts/install-git-hooks.sh
+/usr/bin/python3 scripts/bump-version.py 0.13.12
+```
+
 ## Rules that are not negotiable
 
 - **Never weaken a safety refusal to get past it.** Do not delete receipts, journals, generation pins, tombstones or revocations, and do not recreate a retained database container. If a refusal is wrong, change the rule with a test and a written reason, as the CPU admission rule was changed.
