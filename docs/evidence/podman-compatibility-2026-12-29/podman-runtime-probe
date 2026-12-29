@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Reviewer finding F1: what HostConfig.Runtime does Podman report through the Docker
+# compatibility API, natively, and after an explicit --runtime. Creates and removes
+# only sbr-probe-* containers.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+SOCK=/run/podman/podman.sock
+IMG=docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+D=$W/bin/docker
+P=sbr-probe
+d() { sudo env -i PATH="$PATH" LC_ALL=C timeout 40 "$D" --host "unix://$SOCK" "$@"; }
+cleanup() { for c in $(d ps -aq --filter label=io.sbarbase.owner=probe 2>/dev/null); do d rm -f "$c" >/dev/null 2>&1; done; }
+cleanup
+echo "podman info runtime: name=$(sudo podman info --format '{{.Host.OCIRuntime.Name}}') path=$(sudo podman info --format '{{.Host.OCIRuntime.Path}}') package=$(sudo podman info --format '{{.Host.OCIRuntime.Package}}')"
+echo "docker info DefaultRuntime=$(d info --format '{{.DefaultRuntime}}' 2>&1) Runtimes=$(d info --format '{{json .Runtimes}}' 2>&1 | cut -c1-300)"
+d run -d --pull=never --name "$P-rt" --label io.sbarbase.owner=probe --memory 64m "$IMG" sleep 120 >/dev/null 2>&1
+echo "docker api inspect, default: Runtime=$(d inspect --format '{{.HostConfig.Runtime}}' "$P-rt" 2>&1)"
+echo "native inspect, default:     Runtime=$(sudo podman inspect --format '{{.HostConfig.Runtime}}' "$P-rt" 2>&1)"
+d rm -f "$P-rt" >/dev/null 2>&1
+d run -d --pull=never --name "$P-rt-crun" --runtime crun --label io.sbarbase.owner=probe --memory 64m "$IMG" sleep 120 2>&1 | head -c 160; echo
+echo "docker api inspect, --runtime crun: Runtime=$(d inspect --format '{{.HostConfig.Runtime}}' "$P-rt-crun" 2>&1) | host path: $(sudo podman inspect --format '{{.HostConfig.Runtime}} {{.OCIRuntime}}' "$P-rt-crun" 2>&1)"
+d run -d --pull=never --name "$P-rt-runc" --runtime runc --label io.sbarbase.owner=probe --memory 64m "$IMG" sleep 120 2>&1 | head -c 200; echo
+echo "docker api inspect, --runtime runc: Runtime=$(d inspect --format '{{.HostConfig.Runtime}}' "$P-rt-runc" 2>&1)"
+echo "exec pressure files in the crun container: $(d exec "$P-rt-crun" cat /sys/fs/cgroup/memory.pressure 2>&1 | head -c 60)"
+cleanup
+echo "leftover probe containers: $(d ps -aq --filter label=io.sbarbase.owner=probe | wc -l)"
+echo "end of probes"

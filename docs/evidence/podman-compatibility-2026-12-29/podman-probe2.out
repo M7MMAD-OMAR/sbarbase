@@ -1,0 +1,104 @@
+== rootful socket ==
+srw-rw----. 1 root root system_u:object_r:var_run_t:s0 0 Dec 29 06:46 /run/podman/podman.sock
+unit settings:
+ListenStream=%t/podman/podman.sock
+SocketMode=0660
+groups on host: docker:986:<user> 
+
+== rootful podman info ==
+graphRoot=/var/lib/containers/storage runroot=/run/containers/storage driver=overlay cgroupVersion=Error: template: info:1:113: executing "info" at <.Host.CgroupVersion>: can't evaluate field CgroupVersion in type *define.HostInfo
+rootful containers running: 0
+rootful images: 0
+
+== API through the rootful socket (raw JSON) ==
+GET /v1.42/info -> HTTP 200
+GET /v1.42/version -> HTTP 200
+OSType = "linux"
+Architecture = "amd64"
+OperatingSystem = "fedora"
+Name = "pc2"
+ID = "21c63a0a-4b6d-4710-b396-cfca958f90f1"
+DockerRootDir = "/var/lib/containers/storage"
+CgroupVersion = "2"
+CgroupDriver = "systemd"
+Driver = "overlay"
+SecurityOptions = ["name=seccomp,profile=default", "name=selinux"]
+MemoryLimit = true
+SwapLimit = false
+CPUShares = false
+PidsLimit = true
+DriverStatus = [["Backing Filesystem", "xfs"], ["Supports d_type", "true"], ["Native Overlay Diff", "false"], ["Using metacopy", "true"], ["Supports shifting", "true"], ["Supports volatile", "true"]]
+ServerVersion = "6.2.1"
+DefaultRuntime = "crun"
+KernelVersion = "7.3.11-300.fc45.x86_64"
+IndexServerAddress = ""
+Containers = 0
+Images = 0
+top-level keys: 65 | missing of the 19: ['CPUCfsPeriod', 'CPUCfsQuota']
+version endpoint: {'Version': '6.2.1', 'ApiVersion': '1.44', 'MinAPIVersion': '1.24', 'Os': 'linux', 'Arch': 'amd64', 'KernelVersion': '7.3.11-300.fc45.x86_64', 'GoVersion': 'go1.27.4-X:nodwarf5', 'GitCommit': '3471162efb28760529d852706c493c29245def6d', 'BuildTime': '2026-11-24T04:00:00+04:00'}
+
+== the real docker:29-cli (29.8.2) against the rootful socket: the 20-field format ==
+exit=0
+     1	linux
+     2	amd64
+     3	fedora
+     4	pc2
+     5	78e3659f-f31c-4b8a-86a5-76a4b6224a8a
+     6	/var/lib/containers/storage
+     7	2
+     8	systemd
+     9	overlay
+    10	name=seccomp,profile=default|name=selinux|
+    11	true
+    12	false
+    13	false
+    14	false
+    15	false
+    16	true
+    17	Using metacopy=true|Supports shifting=true|Supports volatile=true|Backing Filesystem=xfs|Supports d_type=true|Native Overlay Diff=false|
+    18	6.2.1
+    19	crun
+    20	SBARBASE-PREFLIGHT-V1
+--- version:
+client=29.8.2 server=6.2.1 api=1.44 min=1.24 os/arch=linux/amd64 components=4
+--- a few verbs the controller uses, read only:
+  docker ps -a --format {{.ID}} {{.Names}} -> exit=0 | docker: 'docker ps' accepts no arguments;;Usage:  docker ps [OPTIONS];
+  docker images --format {{.ID}} {{.Repository}}:{{.Tag}} -> exit=0 | 
+  docker network ls --format {{.ID}} {{.Name}} {{.Driver}} -> exit=0 | docker: 'docker network ls' accepts no arguments;;Usage:  docker network ls [OPTIONS];
+  docker volume ls --format {{.Name}} -> exit=0 | 
+  docker info --format {{.IndexServerAddress}} -> exit=0 | ;
+  docker system df --format {{.Type}} -> exit=0 | Images;Containers;Local Volumes;
+--- inspect of a container: start one rootful from a tiny cached image and read the fields the controller reads
+run -> Error: docke
+inspect exit=1
+inspect not JSON: list index out of range
+error: no such object: Error: docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c: image not known
+removed
+
+== the podman-docker shim with the same query ==
+exit=125
+Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.
+Error: template: info:1:2: executing "info" at <.OSType>: can't evaluate field OSType in type system.infoReport
+--- shim: docker --host unix:///run/podman/podman.sock compose version --short
+
+[0m1.6.0
+--- shim: docker version --format {{.Server.Version}}
+6.2.1
+
+== SELinux: a container on the rootful engine reading the socket ==
+plain mount, run with []: Error: docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c: image not known
+plain mount, run with [--security-opt label=disable]: Error: docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c: image not known
+mount with :Z: Error: docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c: image not known
+socket label after the :Z attempt: system_u:object_r:var_run_t:s0
+mount with :ro,Z: Error: docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c: image not known
+
+== rootless facts for the later phase ==
+user socket: srw-rw----. 1 <user> <user> 0 Dec 28 21:16 /run/user/1000/podman/podman.sock | user podman.socket: active
+ip_unprivileged_port_start: 1024
+delegated controllers: cpu memory pids
+rootless=true runtime=crun cgroupManager=systemd networkCmd=Error: template: info:1:127: executing "info" at <.Host.NetworkCmd>: can't evaluate field NetworkCmd in type *define.HostInfo
+
+== storage of the rootful engine and its mount ==
+graph root: /var/lib/containers/storage
+/dev/mapper/fedora-root xfs rw,relatime,seclabel,inode64,logbufs=8,logbsize=32k,noquota
+end of probes

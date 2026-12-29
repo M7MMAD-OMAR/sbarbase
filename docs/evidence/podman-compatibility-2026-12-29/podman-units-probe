@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Phase 1: the systemd units Podman ships on the second machine (socket activation, boot restart),
+# and what a non-root user sees of the socket directory. Read-only.
+echo "podman version: $(podman --version 2>&1) | systemd: $(systemctl --version 2>&1 | head -n 1)"
+for unit in podman.socket podman.service podman-restart.service; do
+  echo "== $unit: enabled=$(systemctl is-enabled $unit 2>&1) active=$(systemctl is-active $unit 2>&1)"
+  systemctl cat "$unit" 2>&1 | grep -v '^$' | grep -v '^# /usr/lib/systemd/system/service.d\|^# This file\|^# See also\|^# To facilitate\|^# TimeoutStopFailureMode\|^# time allotted' | cut -c1-200
+done
+echo "== paths"
+stat -c '%a %U:%G %n' /var/lib/containers /var/lib/containers/storage /run/podman 2>&1
+echo "socket as the non-root user: $(stat -L -c '%F %a %U:%G' /run/podman/podman.sock 2>&1)"
+echo "socket as root: $(sudo stat -L -c '%F %a %U:%G %n' /run/podman/podman.sock 2>&1)"
+echo "non-root user: $(id -un) uid=$(id -u) groups=$(id -Gn 2>&1 | cut -c1-120)"
+echo "non-root docker info through the socket: $(docker --host unix:///run/podman/podman.sock info --format '{{.ServerVersion}}' 2>&1 | head -c 160)"
+echo "== drop-in directory state"
+ls -la /etc/systemd/system/podman.socket.d /etc/systemd/system/podman.service.d 2>&1 | head -n 8
+echo "end of probes"

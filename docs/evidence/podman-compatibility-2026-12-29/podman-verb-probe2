@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Phase 1, targeted second pass: the shapes the first verb probe could not reach (its r1
+# container never started) plus the network isolation and bridge naming questions.
+# Rootful Podman through the real docker:29-cli. Creates and removes only sbr-probe-* objects.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+SOCK=/run/podman/podman.sock
+IMG=docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+D=$W/bin/docker
+P=sbr-probe
+d() { sudo env -i PATH="$PATH" LC_ALL=C timeout 40 "$D" --host "unix://$SOCK" "$@"; }
+t() { label=$1; shift; out=$(d "$@" 2>"$W/err.txt"); code=$?; err=$(head -c 230 "$W/err.txt" | tr '\n' ' '); first=$(printf '%s' "$out" | head -c 230 | tr '\n' ';'); if [ $code -eq 0 ]; then echo "PASS $label | $first"; else echo "FAIL($code) $label | $err"; fi; }
+cg() { pid=$(d inspect --format '{{.State.Pid}}' "$1" 2>/dev/null | tr -d '"'); [ -n "$pid" ] && cut -d: -f3 /proc/$pid/cgroup 2>/dev/null | head -n 1; }
+cleanup() { for c in $(d ps -aq --filter label=io.sbarbase.owner=probe 2>/dev/null); do d rm -f "$c" >/dev/null 2>&1; done; for n in $(d network ls --format '{{.Name}}' 2>/dev/null | grep "^$P-"); do d network rm "$n" >/dev/null 2>&1; done; for v in $(d volume ls --format '{{.Name}}' 2>/dev/null | grep "^$P-"); do d volume rm "$v" >/dev/null 2>&1; done; }
+cleanup
+DEV=$(findmnt -n -T /var/lib/containers/storage -o SOURCE | sed 's/\[.*//'); DEVP=$(readlink -e -- "$DEV"); echo "block device behind the storage root: $DEV -> $DEVP"
+
+echo "== r1: the full runtime flag set with a real block device =="
+t "r1 run full flag set" run -d --pull=never --name "$P-r1" --label io.sbarbase.owner=probe --label io.sbarbase.tier=x --network none --stop-timeout 30 --memory 128m --memory-swap 128m --cpus 0.5 --pids-limit 32 --cpu-shares 256 --blkio-weight 300 --device-read-bps "$DEVP:1mb" --device-write-bps "$DEVP:1mb" --device-read-iops "$DEVP:10" --device-write-iops "$DEVP:10" --user 100:101 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m --log-opt max-size=5m --log-opt max-file=2 "$IMG" sleep 300
+d inspect "$P-r1" --format '  HostConfig: Memory={{.HostConfig.Memory}} MemorySwap={{.HostConfig.MemorySwap}} NanoCpus={{.HostConfig.NanoCpus}} CpuShares={{.HostConfig.CpuShares}} BlkioWeight={{.HostConfig.BlkioWeight}} PidsLimit={{.HostConfig.PidsLimit}} StopTimeout={{.HostConfig.StopTimeout}} ReadonlyRootfs={{.HostConfig.ReadonlyRootfs}} CapDrop={{.HostConfig.CapDrop}} SecurityOpt={{.HostConfig.SecurityOpt}} LogConfig={{.HostConfig.LogConfig.Config}} BlkioWeightDevice={{.HostConfig.BlkioWeightDevice}} BlkioDeviceReadBps={{.HostConfig.BlkioDeviceReadBps}}' 2>&1 | cut -c1-560
+d inspect "$P-r1" --format '  Config: User={{.Config.User}} Env={{.Config.Env}} AppArmor={{.AppArmorProfile}}' 2>&1 | cut -c1-260
+p=$(cg "$P-r1"); echo "  cgroup: $p"; for f in cpu.max cpu.weight memory.max memory.swap.max pids.max io.max io.bfq.weight io.weight; do printf '  %s=%s\n' "$f" "$(sudo cat "/sys/fs/cgroup$p/$f" 2>&1 | tr '\n' ' ' | cut -c1-90)"; done
+
+echo; echo "== stats, update, cp, logs on r1 =="
+t "stats MemUsage" stats --no-stream --format '{{.MemUsage}}' "$P-r1"
+t "stats Name<TAB>MemUsage" stats --no-stream --format '{{.Name}}	{{.MemUsage}}' "$P-r1"
+t "stats --no-trunc" stats --no-stream --no-trunc --format '{{.Name}}	{{.MemUsage}}	{{.CPUPerc}}' "$P-r1"
+t "stats json" stats --no-stream --format '{{json .}}' "$P-r1"
+echo "  stats json keys: $(d stats --no-stream --format '{{json .}}' "$P-r1" 2>/dev/null | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin).keys()))' 2>&1 | cut -c1-300)"
+t "update --pids-limit 64" update --pids-limit 64 "$P-r1"
+echo "  pids.max after update: $(sudo cat "/sys/fs/cgroup$(cg "$P-r1")/pids.max" 2>&1) | HostConfig.PidsLimit: $(d inspect --format '{{.HostConfig.PidsLimit}}' "$P-r1")"
+t "cp container -> host" cp "$P-r1:/etc/hostname" "$W/hostname.copy"
+t "cp host -> container" cp "$W/hostname.copy" "$P-r1:/tmp/h"
+t "exec read copied file" exec "$P-r1" cat /tmp/h
+t "logs --tail 60" logs --tail 60 "$P-r1"
+t "logs --timestamps --tail 5" logs --timestamps --tail 5 "$P-r1"
+t "exec --user 100:101 id" exec --user 100:101 "$P-r1" /bin/sh -ec 'id -u'
+t "exec pressure files" exec "$P-r1" cat /sys/fs/cgroup/memory.pressure
+
+echo; echo "== error texts the code classifies =="
+for args in "image inspect public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000" "inspect $P-nope" "exec $P-r1 false" "rm $P-r1" "builder prune --force"; do echo "--- docker $args"; d $args 2>&1 | head -c 420 | tr '\n' ';'; echo; done
+echo "--- system df rows:"; d system df --format '{{.Type}}	{{.Size}}	{{.Reclaimable}}' 2>&1 | head -n 6
+
+echo; echo "== networks: isolation options and bridge naming =="
+mk() { name=$1; shift; t "network create $name $*" network create --internal --label io.sbarbase.owner=probe "$@" "$name"; }
+mk "$P-icc" --opt com.docker.network.bridge.enable_icc=false --subnet 10.97.1.0/24 --gateway 10.97.1.1
+mk "$P-iso" --opt isolate=true --subnet 10.97.2.0/24 --gateway 10.97.2.1
+mk "$P-named" --opt com.docker.network.bridge.name=sbrbrtest --subnet 10.97.3.0/24 --gateway 10.97.3.1
+mk "$P-plain" --subnet 10.97.4.0/24 --gateway 10.97.4.1
+for n in "$P-icc" "$P-iso" "$P-named" "$P-plain"; do
+  echo "--- $n: $(sudo podman network inspect "$n" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin)[0]; print({k: d.get(k) for k in ("driver","network_interface","options","internal","isolate") if k in d})' 2>&1 | cut -c1-260)"
+  echo "    docker inspect: Options={{.Options}}" ; d network inspect --format '{{json .Options}}' "$n" 2>&1 | cut -c1-200
+done
+echo "host interfaces now: $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -v -E '^(lo|eth|enp|wlp|wlan|docker|veth|podman[0-9]*$)' | tr '\n' ' ')"
+echo "all non-physical interfaces: $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(br-|sbr|podman|veth)' | head -n 12 | tr '\n' ' ')"
+pair() { net=$1; tag=$2; t "run a on $net" run -d --pull=never --name "$P-$tag-a" --label io.sbarbase.owner=probe --network "$net" --memory 64m "$IMG" sleep 300; t "run b on $net" run -d --pull=never --name "$P-$tag-b" --label io.sbarbase.owner=probe --network "$net" --memory 64m "$IMG" sleep 300; ipa=$(d inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-$tag-a" 2>/dev/null); ipb=$(d inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-$tag-b" 2>/dev/null); t "[$tag] a pings b ($ipa -> $ipb): FAIL means isolated" exec "$P-$tag-a" ping -c 1 -W 2 "$ipb"; t "[$tag] a resolves b by name" exec "$P-$tag-a" nslookup "$P-$tag-b" 2>/dev/null; }
+pair "$P-icc" icc
+pair "$P-iso" iso
+pair "$P-plain" plain
+t "network connect --alias (container on a normal network)" network connect --alias aliasx "$P-plain" "$P-plain-a"
+t "network disconnect --force (same)" network disconnect --force "$P-plain" "$P-plain-a"
+t "network inspect gateway" network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "$P-plain"
+t "network ls --filter name=^NET$" network ls --format '{{.Name}}' --filter "name=^$P-plain\$"
+t "network ls --filter name=NET (no slash, no anchor)" network ls --format '{{.Name}}' --filter "name=$P-plain"
+
+cleanup
+echo "leftover probe objects: containers=$(d ps -aq --filter label=io.sbarbase.owner=probe | wc -l) networks=$(d network ls --format '{{.Name}}' | grep -c "^$P-")"
+echo "end of probes"
