@@ -74,7 +74,7 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 
 ### Sign-in, invitations and MFA
 
-- [ui/Login.tsx:Login] Password sign-in via auth.auth.signInWithPassword with client-side validation.
+- [ui/Login.tsx:Login] Password sign-in via auth.signInWithPassword with client-side validation.
 - [ui/Invite.tsx:inviteToken, AcceptInvitation, JoinInvitation] Reads the invitation token from a location.hash of the form #invite=<43 chars>; account creation from an invite: redeem token and password, then password sign-in; confirmation dialog that joins an organization while signed in with an invite link open.
 - [ui/Mfa.tsx:MfaGate, MfaSettings] Full screen TOTP gate: lists factors, verifies a code or enrolls via Supabase Auth MFA; account security page: add and remove authenticators, change the installation MFA policy.
 - [ui/mfa-state.ts:sessionHasMfa, consoleAccess, mfaError] Decodes the JWT payload and reports aal==='aal2'; true only for a session whose token shows native MFA; maps an MFA error status or code to a sentence.
@@ -304,7 +304,7 @@ The per-environment pages (database, authentication, services, studio, sign-in s
 - [ui/Studio.tsx:StudioSection] Opens a tab with window.open(url,'_blank','noopener'), sets opener=null, rewrites its location, title and body text, closes it on cancel, failure or unmount.
 - [ui/Studio.tsx:StartSteps] setInterval ticking every 1 s to update the elapsed seconds display; cleared on unmount.
 - [ui/Invite.tsx:redeem] POST of /management/invitations/redeem with optional bearer; history.replaceState removes the invite hash; password sign-in after account creation.
-- [ui/Login.tsx:Login] auth.auth.signInWithPassword with the entered email and password.
+- [ui/Login.tsx:Login] auth.signInWithPassword with the entered email and password.
 - [ui/Mfa.tsx:Authenticator] Supabase Auth MFA calls: listFactors, mfa.enroll, challengeAndVerify and unenroll.
 - [ui/Mfa.tsx:MfaSettings] managementPolicy PATCH changes the installation policy then signs out; refreshSession after unenrolling a factor.
 - [ui/Notifications.tsx:telegramClient] fetch to /management/v1/notifications/telegram with a Bearer token and optional JSON body; GET load, PUT connect, POST /test, POST /link, DELETE disconnect; 20 second timeout.

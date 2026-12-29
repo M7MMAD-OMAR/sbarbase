@@ -55,6 +55,22 @@ class VerifyTests(unittest.TestCase):
         page='<link href="https://cdn.example.com/a.css"><img src="data:image/png;base64,AAA"><script src="/assets/app.js"></script>'
         self.assertEqual(check.asset_references(page),['assets/app.js'])
 
+    def test_an_entry_chunk_above_the_ceiling_is_a_problem(self):
+        directory,root=built({'assets/app.css':'body{}','assets/app.js':'x'*(check.MAIN_CHUNK_LIMIT+1)})
+        with directory:
+            problems,_=check.verify(root)
+        self.assertTrue(any('above the '+str(check.MAIN_CHUNK_LIMIT)+' ceiling' in problem for problem in problems))
+
+    def test_the_ceiling_covers_only_scripts_the_page_loads_eagerly(self):
+        # A preloaded page chunk may be large; the guard is the eager entry script.
+        directory,root=built({'assets/app.js':'console.log(1)','assets/page.js':'x'*(check.MAIN_CHUNK_LIMIT+1)},
+                             index='<html><head><link rel="modulepreload" href="/assets/page.js"></head>'
+                                   '<body><script type="module" src="/assets/app.js"></script></body></html>')
+        with directory:
+            problems,page=check.verify(root)
+        self.assertEqual(problems,[])
+        self.assertEqual(page['entry_bytes'],{'/assets/app.js':14})
+
     def test_build_records_exit_code_and_duration(self):
         record=check.build(('true',))
         self.assertEqual(record['exit'],0)

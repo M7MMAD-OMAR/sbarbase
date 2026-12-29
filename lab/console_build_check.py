@@ -23,6 +23,11 @@ ROOT=Path(__file__).resolve().parent.parent
 OUT=ROOT/'.lab'/'ui'
 EVIDENCE=ROOT/'docs'/'evidence'/'console-build.json'
 REFERENCE=re.compile(r'(?:src|href)="([^"]+)"')
+SCRIPT=re.compile(r'<script[^>]*src="([^"]+)"')
+# The scripts the page loads eagerly stay lean: the console talks to Auth alone through
+# @supabase/auth-js, and the bundle must not pull @supabase/supabase-js back in, so every
+# entry chunk keeps this raw-byte ceiling.
+MAIN_CHUNK_LIMIT=240*1000
 
 
 def asset_references(page):
@@ -35,7 +40,8 @@ def asset_references(page):
 
 
 def verify(out=OUT):
-    """Fail when the page is missing, empty, or points at a file that is absent."""
+    """Fail when the page is missing, empty, points at a file that is absent, or loads an
+    entry chunk above the supabase-js ceiling (MAIN_CHUNK_LIMIT)."""
     problems=[]
     index=out/'index.html'
     if not index.exists():return ['index.html is missing from the build output'],{}
@@ -50,8 +56,17 @@ def verify(out=OUT):
             problems.append('referenced asset missing: '+reference);continue
         digest=hashlib.sha256(path.read_bytes()).hexdigest()
         assets[reference]={'bytes':path.stat().st_size,'sha256':digest}
+    entry={}
+    for reference in SCRIPT.findall(page):
+        path=out/reference.lstrip('/')
+        if not path.exists():continue  # the reference loop already reports it
+        size=path.stat().st_size
+        entry[reference]=size
+        if size>MAIN_CHUNK_LIMIT:
+            problems.append('entry chunk '+reference+' is '+str(size)+' raw bytes, above the '
+                            +str(MAIN_CHUNK_LIMIT)+' ceiling: supabase-js must stay out of the console bundle')
     return problems,{'page_bytes':index.stat().st_size,'page_sha256':hashlib.sha256(index.read_bytes()).hexdigest(),
-                     'assets':assets,'referenced':len(references)}
+                     'assets':assets,'referenced':len(references),'entry_bytes':entry}
 
 
 SOURCE_ROOTS=('ui','src','vite.config.ts','vite.config.mts','vite.config.js','vite.config.mjs','package.json','tsconfig.json','index.html')

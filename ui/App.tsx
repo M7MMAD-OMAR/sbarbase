@@ -111,7 +111,7 @@ function Console({session}:{session:Session}){
  {operator&&<div className="nav-group"><p className="nav-group-label">Installation</p><button className={view==='server'?'selected':''} aria-current={view==='server'?'page':undefined} onClick={()=>openView('server')}><Server aria-hidden="true"/>Server</button>
  {operator&&<button className={view==='updates'?'selected':''} aria-current={view==='updates'?'page':undefined} onClick={()=>openView('updates')}><CircleArrowUp aria-hidden="true"/>Updates</button>}
  {operator&&<button className={view==='notifications'?'selected':''} aria-current={view==='notifications'?'page':undefined} onClick={()=>openView('notifications')}><Bell aria-hidden="true"/>Notifications</button>}</div>}</nav>
- <NotificationCount request={request}/><footer><Attribution/><ThemeControl/><p className="small muted">Local installation</p><button onClick={()=>openView('security')}><Settings aria-hidden="true"/>Account security</button><button onClick={()=>navigate(()=>{void auth.auth.signOut({scope:'local'});})}><LogOut aria-hidden="true"/>Sign out</button></footer></aside>
+ <NotificationCount request={request}/><footer><Attribution/><ThemeControl/><p className="small muted">Local installation</p><button onClick={()=>openView('security')}><Settings aria-hidden="true"/>Account security</button><button onClick={()=>navigate(()=>{void auth.signOut({scope:'local'});})}><LogOut aria-hidden="true"/>Sign out</button></footer></aside>
  <div className="workspace">{operator&&<UpdateBanners onPage={view==='updates'} onOpen={()=>openView('updates')}/>}
  <header><nav className="breadcrumb" aria-label="Breadcrumb"><span>{organization?.name??'Sbarbase'}</span><span aria-hidden="true">/</span>
  {view==='projects'&&activeProject?<><button onClick={home}>Projects</button><span aria-hidden="true">/</span>{activeEnvironment?<><button onClick={()=>navigate(()=>setEnvironment(undefined))}>{activeProject.name}</button><span aria-hidden="true">/</span><span aria-current="page">{activeEnvironment.name}</span></>:<span aria-current="page">{activeProject.name}</span>}</>:<span aria-current="page">{viewLabels[view]}</span>}</nav></header>
@@ -123,9 +123,9 @@ function ManagementGate({session}:{session:Session}){
  const authorized=useRef(false);if(policy.data)authorized.current=policy.data.authorized;
  if(policy.loading&&authorized.current)return <Console session={session}/>;
  if(policy.loading)return <Checking/>;
- if(policy.error)return <main className="auth-layout"><ErrorMessage message={policy.error}/><Refresh onClick={policy.refresh}/><button onClick={()=>void auth.auth.signOut({scope:'local'})}>Sign out</button></main>;
+ if(policy.error)return <main className="auth-layout"><ErrorMessage message={policy.error}/><Refresh onClick={policy.refresh}/><button onClick={()=>void auth.signOut({scope:'local'})}>Sign out</button></main>;
  if(policy.data?.authorized)return <Console session={session}/>;
- if(policy.data&&!policy.data.needs_mfa)return <main className="auth-layout"><p>Your management session ended. Sign in again to continue.</p><button onClick={()=>void auth.auth.signOut({scope:'local'})}>Back to sign in</button></main>;
+ if(policy.data&&!policy.data.needs_mfa)return <main className="auth-layout"><p>Your management session ended. Sign in again to continue.</p><button onClick={()=>void auth.signOut({scope:'local'})}>Back to sign in</button></main>;
  return <Suspense fallback={<Checking/>}><MfaGate onVerified={policy.refresh}/></Suspense>;
 }
 /** While the stored sign-in is checked: an empty screen, and a loading line only if the check takes a moment. */
@@ -137,7 +137,7 @@ function Checking(){
 export function App(){
  // undefined: a stored sign-in is still being checked, so neither the sign-in page nor the console shows yet.
  const [session,setSession]=useState<Session|null|undefined>(()=>startingSession(createSessionStorage())==='checking'?undefined:null),[signIn,setSignIn]=useState(false);
- useEffect(()=>{const {data}=auth.auth.onAuthStateChange((_event,next)=>setSession(next));return()=>data.subscription.unsubscribe();},[]);
+ useEffect(()=>{const {data}=auth.onAuthStateChange((_event,next)=>setSession(next));return()=>data.subscription.unsubscribe();},[]);
  useEffect(prefetchFirstScreens,[]);
  const token=inviteToken();
  if(session===undefined)return <Checking/>;
