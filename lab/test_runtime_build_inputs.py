@@ -10,10 +10,12 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
+# Reviewed external inputs, spelled fully: Buildah resolves a short name only with a TTY
+# (measured 2026-12-29), so any other spelling here refuses as an external image.
 IMAGES = {
-    'ubuntu:26.04': '3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e',
-    'oven/bun:1.3.14': 'e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4',
-    'docker:29-cli': 'b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c',
+    'docker.io/library/ubuntu:26.04': '3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e',
+    'docker.io/oven/bun:1.3.14': 'e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4',
+    'docker.io/library/docker:29-cli': 'b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c',
 }
 SNAPSHOT = '20261002T000000Z'
 CA_CHECKSUM = 'f7025ab9b24cd73215510931037b02d6960d89584d0d00afba81851abdbe6ef1'
@@ -175,16 +177,26 @@ class RuntimeBuildInputTests(unittest.TestCase):
         validate_contract(self.recipe)
 
     def test_mutable_base_image_refuses(self):
-        self.refuse(self.recipe.replace('@sha256:' + IMAGES['ubuntu:26.04'], ''), 'external image')
+        self.refuse(self.recipe.replace('@sha256:' + IMAGES['docker.io/library/ubuntu:26.04'], ''), 'external image')
 
     def test_mutable_external_copy_refuses(self):
-        self.refuse(self.recipe.replace('@sha256:' + IMAGES['docker:29-cli'], ''), 'external image')
+        self.refuse(self.recipe.replace('@sha256:' + IMAGES['docker.io/library/docker:29-cli'], ''), 'external image')
 
     def test_substituted_digest_refuses(self):
-        self.refuse(self.recipe.replace(IMAGES['oven/bun:1.3.14'], '0' * 64), 'external image')
+        self.refuse(self.recipe.replace(IMAGES['docker.io/oven/bun:1.3.14'], '0' * 64), 'external image')
+
+    def test_short_named_but_digest_pinned_images_refuse(self):
+        # The reviewed spelling is the fully qualified one even at the reviewed digest:
+        # Buildah resolves a short name only with a TTY (measured 2026-12-29).
+        for qualified, short in (('FROM docker.io/library/ubuntu', 'FROM ubuntu'),
+                                 ('--from=docker.io/oven/bun', '--from=oven/bun'),
+                                 ('--from=docker.io/library/docker', '--from=docker')):
+            shortened = self.recipe.replace(qualified, short)
+            self.assertNotEqual(shortened, self.recipe, qualified)
+            self.refuse(shortened, 'external image')
 
     def test_stage_aliases_and_numeric_copies_are_resolved(self):
-        bun = 'oven/bun:1.3.14@sha256:' + IMAGES['oven/bun:1.3.14']
+        bun = 'docker.io/oven/bun:1.3.14@sha256:' + IMAGES['docker.io/oven/bun:1.3.14']
         prefix = 'FROM ' + bun + ' AS builder\nFROM builder AS clone\n'
         recipe = prefix + self.recipe.replace('--from=' + bun, '--from=0')
         validate_contract(recipe)
@@ -200,7 +212,7 @@ class RuntimeBuildInputTests(unittest.TestCase):
         self.refuse(self.recipe + '\nCOPY --from=9 /tool /tool\n', 'unavailable stage')
 
     def test_self_referencing_stage_refuses(self):
-        self.refuse(self.recipe.replace('\nCOPY --from=oven', ' AS runtime\nCOPY --from=oven', 1)
+        self.refuse(self.recipe.replace('\nCOPY --from=docker.io/oven', ' AS runtime\nCOPY --from=docker.io/oven', 1)
                     + '\nCOPY --from=runtime /tool /tool\n', 'own stage')
 
     def test_missing_snapshot_refuses(self):
