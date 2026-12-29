@@ -1,6 +1,6 @@
 # Host admission contract, SB-02
 
-This slice implements read-only admission in the existing `local-v1` Docker profile. A passing preflight means the declared candidate has the observed prerequisites for starting verification. **Supported-profile acceptance and production remain unproven.** Clean host installation, real resource enforcement, metadata persistence, reboot and full application recovery are separate required evidence. This source slice does not close SB-03 or the complete product goal.
+This slice implements read-only admission in the existing `local-v1` Docker profile and, through the same checks, in the `podman-v1` Podman profile below. A passing preflight means the declared candidate has the observed prerequisites for starting verification. **Supported-profile acceptance and production remain unproven.** Clean host installation, real resource enforcement, metadata persistence, reboot and full application recovery are separate required evidence. This source slice does not close SB-03 or the complete product goal.
 
 ## Candidate and capability decisions
 
@@ -19,6 +19,25 @@ The initial candidate is Linux x86_64, a rootful local Docker Engine, a local Un
 | An unknown filesystem, driver or security profile | Refuse admission as unproven, with an action to provide profile capability evidence; do not label it an inherently unsupported technology |
 
 `findmnt SOURCE` is resolved before device-number fallback. Btrfs subvolume suffixes are removed, device names are checked against kernel sysfs, and partitions resolve to their whole disk, matching the existing resource policy. Anonymous Btrfs mount numbers do not themselves establish that no disk exists. A single mapped disk does not prove multi-device filesystem enforcement, scheduler behavior or actual byte/IOPS limits. Those remain verification obligations.
+
+## The podman-v1 engine profile
+
+`SBARBASE_DOCKER_PROFILE=podman-v1` admits a rootful Podman engine through its Docker-compatible API socket. The rows below were measured on 2026-12-29 with a rootful Podman 6.2.1 on Fedora 45 through the real `docker:29-cli` against `podman.socket`. Every check the local-v1 contract makes and this section does not list stays the same for both profiles: the cgroup v2 controller set (cpu, memory, pids, io), the filesystem, mount option and block device checks, the Compose v2 plugin prerequisite of 2.20 or newer, and the fixed 20 field projection with its sentinel. **This profile is admitted source, not a supported installation**: nothing under `podman-v1` is proven until the empty-server evidence of the migration plan's phase 6 exists, and the pass line keeps saying so.
+
+| Observation | podman-v1 admission result |
+|---|---|
+| `SBARBASE_DOCKER_SOCKET` | Default `/run/podman/podman.sock`, a local Unix socket like local-v1 |
+| `SBARBASE_DOCKER_DATA_ROOT` | Default `/var/lib/containers/storage`, the Podman graph root; the daemon `DockerRootDir` must equal it |
+| Architecture | Host and daemon accept `x86_64` or `amd64` (Podman reports `amd64`) |
+| Storage driver | The local-v1 list plus `overlay`; the XFS `d_type` evidence check applies to driver `overlay` too |
+| Default runtime | `crun` or `runc` |
+| Version | Podman 5.0 or newer in the same X.Y.Z shape: `ServerVersion` is the Podman version, not a Docker version |
+| Security options | Require a seccomp entry with profile `default` or `builtin`; admit `name=selinux`; refuse every other option, including anything containing `rootless`; `name=cgroupns` is not required |
+| Resource booleans | `MemoryLimit` and `PidsLimit` must be true. Podman enforces swap, CFS period/quota and shares limits through the container cgroup (`cpu.max`, `memory.max`, `memory.swap.max` and `pids.max` all applied, measured) while reporting the `SwapLimit`, `CPUCfsPeriod`, `CPUCfsQuota` and `CPUShares` Info booleans false, so their `false` is accepted; a non-boolean still refuses |
+| `docker` on PATH | The real Docker CLI is a prerequisite and is probed first: the `podman-docker` shim answers `docker --version` with `podman version N.N.N` (and prints `Emulate Docker CLI using podman` on stderr) and is refused as `docker_cli_unsupported`; the real CLI answers `Docker version N.N.N, build ...` |
+| Docker CLI and Compose | Both stay prerequisites: the daemon probe is the real Docker CLI against the Podman socket, and the Compose v2 plugin of 2.20 or newer works unchanged against it |
+
+Podman's rootful socket is `root:root` mode `0660` by default, so neither the operator nor the service account can reach it out of the box: a systemd drop-in for `podman.socket` with `SocketGroup=` plus membership for both accounts is an operator prerequisite that admission checks only implicitly, by opening the socket. Inside the controller the socket is still mounted at `/var/run/docker.sock`, so the controller code and its endpoint stay identical for both profiles. `deploy/compose.sh` pins `-f compose.yaml -f compose.podman.yaml` under this profile and passes the selected profile through, so the controller admits itself as podman-v1; `compose.podman.yaml` adds `security_opt: [label=disable]` because a confined controller reaches the Podman socket on SELinux hosts only with the label disabled (measured 2026-12-29 on Fedora 45). The controller then also validates the checkout's `PODMAN_PROFILE_VERSION` marker and the `libpod-<64 hex>.scope` cgroup identity of its own container.
 
 The six resource booleans come from Docker's real Info API. IO support is checked through cgroup controllers and device mapping; there are no invented `BlkioReadBps` Info fields. Advertising a controller or accepting a flag does not prove actual enforcement. Existing evidence that `io.weight` does not bind remains unchanged.
 
