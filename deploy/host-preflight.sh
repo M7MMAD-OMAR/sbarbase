@@ -57,6 +57,9 @@ canonical() {
     printf '%s\n' "$resolved"
 }
 case "${SBARBASE_DOCKER_PROFILE-local-v1}" in ''|local-v1) profile=local-v1 ;; podman-v1) profile=podman-v1 ;; *) refuse unknown_docker_profile 'Only local-v1 and podman-v1 are declared engine profiles' 'Select local-v1 or podman-v1, or obtain evidence for another profile' ;; esac
+# A refusal names the engine, the storage driver and the runtimes it is about, so the
+# same check reads with Podman's words under podman-v1. local-v1 texts do not change.
+case "$profile" in podman-v1) engine_word=Podman; overlay_driver=overlay; admitted_runtimes='crun or runc' ;; *) engine_word=Docker; overlay_driver=overlay2; admitted_runtimes=runc ;; esac
 case "${SBARBASE_CONTAINER-}" in ''|1) ;; *) refuse invalid_container_marker 'The controller marker is invalid' 'Use the declared host or controller environment' ;; esac
 for value in "${DOCKER_CONTEXT-}" "${DOCKER_TLS-}" "${DOCKER_TLS_VERIFY-}" "${DOCKER_CERT_PATH-}" "${DOCKER_API_VERSION-}"; do
     [ -z "$value" ] || refuse docker_endpoint_override 'Docker context, TLS or API overrides conflict with local admission' 'Unset overrides and explicitly select the declared local socket'
@@ -190,7 +193,7 @@ index=11
 for feature in memory_limit swap_limit cpu_cfs_period cpu_cfs_quota cpu_shares pids_limit; do
     # Podman enforces swap, CFS and shares limits through the container cgroup while
     # reporting the Info booleans false: under podman-v1 their false is accepted.
-    case "$(field "$index")" in true) ;; false) [ "$profile" = podman-v1 ] && [ "$feature" != memory_limit ] && [ "$feature" != pids_limit ] || refuse resource_feature_unavailable "Docker resource feature $feature is disabled" 'Enable CPU, memory, swap and pids limits' ;; *) refuse daemon_info_invalid 'A daemon resource feature is not a boolean' 'Repair Docker capability diagnostics' ;; esac
+    case "$(field "$index")" in true) ;; false) [ "$profile" = podman-v1 ] && [ "$feature" != memory_limit ] && [ "$feature" != pids_limit ] || refuse resource_feature_unavailable "$engine_word resource feature $feature is disabled" 'Enable CPU, memory, swap and pids limits' ;; *) refuse daemon_info_invalid 'A daemon resource feature is not a boolean' 'Repair Docker capability diagnostics' ;; esac
     index=$((index + 1))
 done
 controllers=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null) || refuse cgroup_controllers_unavailable 'The cgroup controller list is unreadable' 'Expose the host cgroup v2 hierarchy'
@@ -213,7 +216,7 @@ fi
 case "$filesystem" in
     ext4|btrfs) ;;
     xfs) if [ "$driver" = overlay2 ] || { [ "$driver" = overlay ] && [ "$profile" = podman-v1 ]; }; then
-        case "$(field 17)" in *'Supports d_type=false|'*) refuse xfs_dtype_unavailable 'XFS directory entry type support is disabled' 'Use XFS ftype=1 for overlay2';; *'Supports d_type=true|'*) ;; *) refuse xfs_dtype_unproven 'XFS directory entry type support is not proven' 'Supply Docker evidence for XFS ftype=1 before using overlay2';; esac
+        case "$(field 17)" in *'Supports d_type=false|'*) refuse xfs_dtype_unavailable 'XFS directory entry type support is disabled' "Use XFS ftype=1 for $overlay_driver";; *'Supports d_type=true|'*) ;; *) refuse xfs_dtype_unproven 'XFS directory entry type support is not proven' "Supply $engine_word evidence for XFS ftype=1 before using $overlay_driver";; esac
     fi;;
     tmpfs|ramfs|overlay|overlayfs|nfs|nfs4|cifs|smb3|9p|virtiofs|fuse.sshfs|ceph|glusterfs) refuse filesystem_capability_unavailable 'The data root is transient, layered, remote or shared rather than a local durable mount' 'Use an existing local durable block backed filesystem';;
     '') refuse filesystem_probe_invalid 'The data root filesystem record is empty' 'Repair mount diagnostics';;
@@ -254,7 +257,7 @@ case "$runtime" in
     runc) ;;
     crun) [ "$profile" = podman-v1 ] || refuse admission_unproven 'The default OCI runtime differs from runc' 'Verify the alternative runtime profile independently before admission';;
     ''|*[!a-zA-Z0-9_.-]*) refuse daemon_info_invalid 'The default OCI runtime field is missing or malformed' 'Repair Docker capability diagnostics';;
-    *) refuse admission_unproven 'The default OCI runtime differs from runc' 'Verify the alternative runtime profile independently before admission';;
+    *) refuse admission_unproven "The default OCI runtime differs from $admitted_runtimes" 'Verify the alternative runtime profile independently before admission';;
 esac
 version=$(field 18)
 case "$profile" in

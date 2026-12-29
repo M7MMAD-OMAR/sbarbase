@@ -332,6 +332,36 @@ class ShellAdmissionTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.podman_refusal(code, change=change, info=info)
 
+    def test_podman_v1_refusals_name_podman_and_local_v1_keeps_its_texts(self):
+        # The same checks read with Podman's words under podman-v1; every local-v1
+        # text stays byte for byte. A run keeps the info it was given, so the local-v1
+        # cases rebuild theirs from the fixture as it was at the start.
+        original = json.loads(json.dumps(self.config['info']))
+        cases = (('resource_feature_unavailable', {'MemoryLimit': False},
+                  'Podman resource feature memory_limit is disabled', 'Docker resource feature memory_limit is disabled'),
+                 ('admission_unproven', {'DefaultRuntime': 'runsc'},
+                  'The default OCI runtime differs from crun or runc', 'The default OCI runtime differs from runc'))
+        for code, info, podman_text, docker_text in cases:
+            with self.subTest(code=code, profile='podman-v1'):
+                result = self.run_shell(['up'], info={**self.podman_projection(), **info}, env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'})
+                self.assertIn('[' + code + ']', result.stderr)
+                self.assertIn(podman_text, result.stderr)
+            with self.subTest(code=code, profile='local-v1'):
+                result = self.run_shell(['up'], info={**original, **info})
+                self.assertIn('[' + code + ']', result.stderr)
+                self.assertIn(docker_text, result.stderr)
+        for profile, text in (('podman-v1', 'Supply Podman evidence for XFS ftype=1 before using overlay'),
+                              ('local-v1', 'Supply Docker evidence for XFS ftype=1 before using overlay2')):
+            with self.subTest(profile=profile, check='xfs d_type'):
+                base = self.podman_projection() if profile == 'podman-v1' else original
+                kwargs = {'changes': {'filesystem': 'xfs', 'source': '/dev/sda'},
+                          'info': {**base, 'DriverStatus': [['Backing Filesystem', 'xfs']]}}
+                if profile != 'local-v1':
+                    kwargs['env'] = {'SBARBASE_DOCKER_PROFILE': profile}
+                result = self.run_shell(['up'], **kwargs)
+                self.assertIn('[xfs_dtype_unproven]', result.stderr)
+                self.assertIn(text, result.stderr)
+
     def test_podman_v1_resource_booleans_accept_false_without_losing_the_enforced_ones(self):
         result = self.run_shell(env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
                                 changes={'filesystem': 'xfs', 'source': '/dev/sda'}, info=self.podman_projection())
