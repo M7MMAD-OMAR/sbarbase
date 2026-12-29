@@ -65,13 +65,14 @@ export function writePrecompressedSiblings(outDir:string):string[] {
 // Emit the precompressed siblings after every other file is on disk. configResolved
 // captures the final outDir so a CLI override (the staged build of lab/console_build_check.py)
 // is compressed too, not the default directory. A build that writes nothing (the analysis
-// in tests/ui-client-boundaries.test.ts) leaves no directory, so there is nothing to compress.
-function precompressedSiblings():Plugin {
- let outDir='';
+// in tests/ui-client-boundaries.test.ts) writes no siblings either, whether or not a
+// directory from an earlier build is still there.
+export function precompressedSiblings():Plugin {
+ let outDir='';let writes=true;
  return {
   name:'precompressed-siblings',apply:'build',
-  configResolved(config){outDir=resolve(config.root,config.build.outDir);},
-  closeBundle(){if(existsSync(outDir))writePrecompressedSiblings(outDir);}
+  configResolved(config){outDir=resolve(config.root,config.build.outDir);writes=config.build.write!==false;},
+  closeBundle(){if(writes&&existsSync(outDir))writePrecompressedSiblings(outDir);}
  };
 }
 

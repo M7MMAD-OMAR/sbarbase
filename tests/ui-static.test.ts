@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {brotliDecompressSync,gunzipSync} from 'node:zlib';
 import {uiStatic} from '../lab/ui-static';
-import {compressedSiblings,writePrecompressedSiblings} from '../vite.config.mts';
+import {compressedSiblings,precompressedSiblings,writePrecompressedSiblings} from '../vite.config.mts';
 
 test('static console exposes only index and generated asset names with a restrictive policy',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'sbarbase-ui-'));
@@ -138,4 +138,23 @@ test('the build emits br and gz siblings for every compressible output and none 
   expect(readFileSync(join(dir,'assets/app-123.js.gz')).equals(gzipBefore)).toBe(true);
   expect(first.length).toBe(8);
  }finally{rmSync(dir,{recursive:true});}
+});
+
+test('a build that writes nothing writes no siblings, even beside a directory an earlier build left',()=>{
+ const root=mkdtempSync(join(tmpdir(),'sbarbase-ui-writeless-'));
+ const outDir=join(root,'.lab/ui');
+ const hooks=()=>precompressedSiblings() as unknown as {configResolved:(config:unknown)=>void;closeBundle:()=>void};
+ try {
+  mkdirSync(outDir,{recursive:true});
+  writeFileSync(join(outDir,'index.html'),'<html>earlier</html>');
+  const writeless=hooks();
+  writeless.configResolved({root,build:{outDir:'.lab/ui',write:false}});
+  writeless.closeBundle();
+  expect(existsSync(join(outDir,'index.html.br'))).toBe(false);expect(existsSync(join(outDir,'index.html.gz'))).toBe(false);
+  // A build that writes, over the same existing directory, still compresses what it wrote.
+  const writing=hooks();
+  writing.configResolved({root,build:{outDir:'.lab/ui'}});
+  writing.closeBundle();
+  expect(existsSync(join(outDir,'index.html.br'))).toBe(true);expect(existsSync(join(outDir,'index.html.gz'))).toBe(true);
+ }finally{rmSync(root,{recursive:true});}
 });

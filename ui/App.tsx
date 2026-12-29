@@ -41,9 +41,10 @@ const Connection=lazy(()=>import('./Connection').then(module=>({default:module.C
  * fresh visit, the projects page behind a stored sign-in. A modulepreload link cannot do
  * this: the chunk names are hashed per build, so the page cannot name the first screen's
  * chunk, and which screen comes first is known only after the stored sign-in is checked.
- * The idle import starts the download while that check runs. */
+ * The idle import starts the download while that check runs. A prefetch that
+ * fails is not an error: the page then loads on demand when it is opened. */
 function prefetchFirstScreens():void{
- const run=()=>{void import('./Login');void import('./Projects');};
+ const run=()=>{void import('./Login').catch(()=>{});void import('./Projects').catch(()=>{});};
  if('requestIdleCallback' in window)requestIdleCallback(run);else setTimeout(run,300);
 }
 class ConnectionBoundary extends Component<{children:ReactNode},{failed:boolean}>{
