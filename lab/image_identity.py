@@ -82,10 +82,11 @@ def resolved_id(reference, value):
 # The native absence texts, one per engine answer, all anchored: a missing pin is
 # recognized as missing only when the diagnostic names exactly the requested
 # reference. Docker's text is the one this matcher always answered. Podman's two
-# forms are measured 2026-12-29 on Podman 6.2.1 through the compat API
-# (docs/engineering/PODMAN-COMPATIBILITY.md, rows 28 and 55, assumption (d)):
-# `docker image inspect <ref>` says failed to find image twice, and
-# `run --pull=never` against a reference absent from the store says image not known.
+# forms are measured 2026-12-29 on Podman 6.2.1 through the compat API (assumption
+# (d) of docs/engineering/PODMAN-COMPATIBILITY.md, the verb and verb2 records
+# under docs/evidence/podman-compatibility-2026-12-29/): `docker image inspect
+# <ref>` says failed to find image twice, and `run --pull=never` against a
+# reference absent from the store says image not known.
 ABSENCE_TEXTS = (
     r'(?:docker: )?Error response from daemon: No such image: (?P<ref>[^\r\n]+)\n?',
     r'(?:docker: )?Error response from daemon: failed to find image (?P<ref>[^\r\n]+): (?P=ref): No such image\n?',
