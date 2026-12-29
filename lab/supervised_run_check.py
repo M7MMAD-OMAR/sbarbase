@@ -40,7 +40,8 @@ def docker_environment():
     """Retain validated local deployment declarations across the service boundary."""
     docker_profile.from_environment()
     forwarded={}
-    for name in ('DOCKER_HOST','SBARBASE_DOCKER_PROFILE','SBARBASE_DOCKER_SOCKET','SBARBASE_DOCKER_DATA_ROOT'):
+    for name in ('DOCKER_HOST','SBARBASE_DOCKER_PROFILE','SBARBASE_DOCKER_SOCKET','SBARBASE_DOCKER_DATA_ROOT',
+                 'SBARBASE_DOCKER_SOCKET_GROUP'):
         value=os.environ.get(name)
         if value:forwarded[name]=value
     return forwarded
@@ -56,6 +57,13 @@ def unit_environment(name,value):
 
 def unit_text():
     docker_lines=''.join(unit_environment(name,value) for name,value in docker_environment().items())
+    # The engine wiring the shipped system unit gets from the profile (Requires= and
+    # After= on the engine's socket unit, SupplementaryGroups= for its socket group)
+    # is system-manager-only: a user manager cannot require a system unit such as
+    # podman.socket and cannot set supplementary groups. This mirror therefore
+    # follows the profile through its environment declarations only, and names no
+    # engine unit; the shipped unit under podman-v1 is what deploy/sbarbase.service
+    # renders through lab/install_server.py rendered_unit().
     return f"""[Unit]
 Description=sbarbase supervised-path check (temporary)
 

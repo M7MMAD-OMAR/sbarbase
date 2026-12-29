@@ -109,6 +109,27 @@ class ServiceEnvironmentTests(unittest.TestCase):
         with patch.dict(os.environ,{},clear=True):
             self.assertNotIn('Environment=DOCKER_HOST=',supervised.unit_text())
 
+    def test_the_mirror_follows_the_profile_through_its_declarations_only(self):
+        """A user manager cannot carry the engine wiring: Requires= names a system unit and
+        SupplementaryGroups= is system-services-only, so the mirror follows the profile
+        through the forwarded declarations and names no engine unit."""
+        podman={'SBARBASE_DOCKER_PROFILE':'podman-v1','DOCKER_HOST':'unix:///run/podman/podman.sock',
+                'SBARBASE_DOCKER_SOCKET_GROUP':'ops-1'}
+        with patch.dict(os.environ,podman,clear=True):
+            text=supervised.unit_text()
+        self.assertIn('Environment="SBARBASE_DOCKER_PROFILE=podman-v1"',text)
+        self.assertIn('Environment="SBARBASE_DOCKER_SOCKET_GROUP=ops-1"',text)
+        self.assertIn('Environment="DOCKER_HOST=unix:///run/podman/podman.sock"',text)
+        self.assertNotIn('Requires=',text)
+        self.assertNotIn('SupplementaryGroups=',text)
+        self.assertNotIn('docker.service',text)
+        with patch.dict(os.environ,{},clear=True):
+            mirror=supervised.unit_text()
+        self.assertNotIn('Requires=',mirror)
+        self.assertNotIn('SupplementaryGroups=',mirror)
+        self.assertNotIn('SBARBASE_DOCKER_SOCKET_GROUP',mirror)
+        self.assertNotIn('docker.service',mirror)
+
     def test_an_unreachable_daemon_names_what_was_tried(self):
         import install_server
         with patch.dict(os.environ,{'DOCKER_HOST':'unix:///var/run/docker.sock'},clear=False), \
