@@ -18,7 +18,7 @@ This map describes the maintained source tree. [Status](status.md) identifies pu
 | `docs/explain/`, `docs/guides/`, `docs/reference/` | Reader-facing explanations, procedures and current reference |
 | `docs/decisions/` | Design choices and reconsideration criteria |
 | `docs/engineering/`, `docs/evidence/` | Dated engineering contracts and source-bound observations, including incomplete work |
-| `fragments/`, `.planning/` | Development fragments and planning history, not operator install prerequisites |
+| `.planning/` | Planning history, not operator install prerequisites |
 
 ## Current versus experimental paths
 
