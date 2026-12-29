@@ -1,5 +1,6 @@
 """Local daemon policy refuses endpoint, data and mount ambiguities."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import docker_profile as profile
 
@@ -63,6 +64,33 @@ class ProfileTests(unittest.TestCase):
         info = self.mounts(); info['AppArmorProfile'] = 'custom-policy'
         with self.assertRaises(profile.ProfileError): profile.controller_security(info)
 
+    def test_podman_controller_security_expects_the_disabled_label_and_crun(self):
+        info = self.mounts()
+        info['HostConfig']['SecurityOpt'] = ['label=disable']
+        info['HostConfig']['Runtime'] = 'crun'
+        profile.controller_security(info, 'podman-v1')
+        info['HostConfig']['Runtime'] = 'runc'
+        info['AppArmorProfile'] = 'containers-default-0ae1f3e9aac72bd4.container'
+        profile.controller_security(info, 'podman-v1')
+        for key, value in (('SecurityOpt', None), ('SecurityOpt', []), ('SecurityOpt', ['seccomp=unconfined']),
+                           ('SecurityOpt', ['label=disable', 'seccomp=unconfined']),
+                           ('Runtime', 'runsc'), ('CapAdd', ['SYS_ADMIN']), ('NetworkMode', 'bridge'),
+                           ('CgroupnsMode', 'private')):
+            with self.subTest(key=key):
+                broken = self.mounts(); broken['HostConfig']['SecurityOpt'] = ['label=disable']
+                broken['HostConfig'][key] = value
+                with self.assertRaisesRegex(profile.ProfileError, 'controller_security_profile_unvalidated'):
+                    profile.controller_security(broken, 'podman-v1')
+        for apparmor in (None, 'custom-policy'):
+            broken = self.mounts(); broken['HostConfig']['SecurityOpt'] = ['label=disable']
+            broken['AppArmorProfile'] = apparmor
+            with self.subTest(apparmor=apparmor), self.assertRaisesRegex(profile.ProfileError, 'controller_security_profile_unvalidated'):
+                profile.controller_security(broken, 'podman-v1')
+        # The disabled label stays a podman-v1 requirement: local-v1 keeps refusing it.
+        local = self.mounts(); local['HostConfig']['SecurityOpt'] = ['label=disable']
+        with self.assertRaisesRegex(profile.ProfileError, 'controller_security_profile_unvalidated'):
+            profile.controller_security(local, 'local-v1')
+
     def test_checkout_bind_and_working_directory_are_exact(self):
         cwd = str(profile.Path.cwd())
         profile.controller_checkout(self.mounts(), cwd)
@@ -89,6 +117,20 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(profile.ProfileError):
                 profile.controller_id(text)
 
+    def test_podman_cgroup_identity_is_recognized_only_under_podman_v1(self):
+        identity = 'a' * 64
+        text = '0::/machine.slice/libpod-' + identity + '.scope/container'
+        self.assertEqual(profile.controller_id(text, profile_name='podman-v1'), identity)
+        for selection in ('local-v1', None):
+            with self.subTest(selection=selection), patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': selection} if selection else {}, clear=False):
+                with self.assertRaisesRegex(profile.ProfileError, 'controller_identity_ambiguous'):
+                    profile.controller_id(text)
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.controller_id(text), identity)
+            mixed = '0::/system.slice/docker-' + 'b' * 64 + '.scope\n' + text
+            with self.assertRaisesRegex(profile.ProfileError, 'controller_identity_ambiguous'):
+                profile.controller_id(mixed)
+
     def test_configured_native_endpoint_is_local_and_matches_socket(self):
         for env in ({'SBARBASE_DOCKER_PROFILE': 'bad'},
                     {'SBARBASE_DOCKER_PROFILE': 'local-v1', 'DOCKER_CONTEXT': 'remote'},
@@ -109,6 +151,23 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(profile.ProfileError, 'docker_data_root_unavailable'):
                 profile.validated_identity(self.profile)
 
+    def test_capability_bridge_passes_the_selected_profile_and_pass_line(self):
+        selected = profile.DockerProfile(profile.PODMAN_ROOT, profile.PODMAN_SOCKET, True, 'fixture', 'podman-v1')
+        for chosen, line in ((selected, 'podman-v1'), (self.profile, 'local-v1')):
+            with patch.dict('os.environ', {}, clear=True), patch.object(profile.subprocess, 'run') as probe:
+                probe.return_value = SimpleNamespace(returncode=0, stdout=line + ' preflight passed; supported-profile acceptance unproven; production unproven\n', stderr='')
+                profile.validate_capabilities(chosen)
+                command, = probe.call_args.args
+                self.assertEqual(command[0], '/bin/sh')
+                self.assertEqual(probe.call_args.kwargs['env']['SBARBASE_DOCKER_PROFILE'], chosen.profile)
+                self.assertEqual(probe.call_args.kwargs['env']['DOCKER_HOST'], profile.CONTROLLER_ENDPOINT)
+                probe.return_value = SimpleNamespace(returncode=0, stdout='local-v1 preflight passed; supported-profile acceptance unproven; production unproven\n', stderr='')
+                if chosen.profile == 'podman-v1':
+                    with self.assertRaisesRegex(profile.ProfileError, 'host_capability_probe_invalid'):
+                        profile.validate_capabilities(chosen)
+                else:
+                    profile.validate_capabilities(chosen)
+
     def test_configured_predicate_and_container_marker_contract(self):
         self.assertFalse(profile.configured({}))
         for env in ({'SBARBASE_DOCKER_PROFILE': 'local-v1'}, {'SBARBASE_CONTAINER': '1'},
@@ -116,6 +175,31 @@ class ProfileTests(unittest.TestCase):
             self.assertTrue(profile.configured(env))
         for env in ({'SBARBASE_CONTAINER': '1', 'DOCKER_HOST': profile.CONTROLLER_ENDPOINT},
                     {'SBARBASE_CONTAINER': 'true'}, {'SBARBASE_CONTAINER': '0'}):
+            with self.subTest(env=env), self.assertRaises(profile.ProfileError):
+                profile.from_environment(env)
+
+    def test_podman_environment_defaults_and_endpoint_rules(self):
+        selected = profile.from_environment({'SBARBASE_DOCKER_PROFILE': 'podman-v1'})
+        self.assertEqual((selected.data_root, selected.socket, selected.container, selected.profile),
+                         (profile.PODMAN_ROOT, profile.PODMAN_SOCKET, False, 'podman-v1'))
+        local = profile.from_environment({'SBARBASE_DOCKER_PROFILE': 'local-v1'})
+        self.assertEqual((local.data_root, local.socket, local.profile),
+                         (profile.DEFAULT_ROOT, profile.DEFAULT_SOCKET, 'local-v1'))
+        custom = profile.from_environment({'SBARBASE_DOCKER_PROFILE': 'podman-v1',
+                                          'SBARBASE_DOCKER_SOCKET': '/run/podman/custom.sock',
+                                          'SBARBASE_DOCKER_DATA_ROOT': '/srv/containers/storage',
+                                          'DOCKER_HOST': 'unix:///run/podman/custom.sock'})
+        self.assertEqual((custom.data_root, custom.socket), ('/srv/containers/storage', '/run/podman/custom.sock'))
+        controller = profile.from_environment({'SBARBASE_DOCKER_PROFILE': 'podman-v1', 'SBARBASE_CONTAINER': '1',
+                                              'DOCKER_HOST': profile.CONTROLLER_ENDPOINT})
+        self.assertTrue(controller.container)
+        for env in ({'SBARBASE_DOCKER_PROFILE': 'other'},
+                    {'SBARBASE_DOCKER_PROFILE': 'podman-v1', 'DOCKER_HOST': 'tcp://localhost:2375'},
+                    {'SBARBASE_DOCKER_PROFILE': 'podman-v1', 'SBARBASE_DOCKER_SOCKET': '/run/podman/custom.sock'},
+                    {'SBARBASE_DOCKER_PROFILE': 'podman-v1', 'SBARBASE_CONTAINER': '1',
+                     'DOCKER_HOST': 'unix:///run/podman/podman.sock'},
+                    {'SBARBASE_DOCKER_PROFILE': 'podman-v1', 'SBARBASE_CONTAINER': '1'},
+                    {'SBARBASE_CONTAINER': '1'}):
             with self.subTest(env=env), self.assertRaises(profile.ProfileError):
                 profile.from_environment(env)
 
@@ -143,6 +227,9 @@ class RuntimeProfileTests(unittest.TestCase):
     def runtime(self, root=profile.DEFAULT_ROOT):
         return profile.DockerProfile(root, profile.DEFAULT_SOCKET, True, 'fixture')
 
+    def podman_runtime(self, root=profile.PODMAN_ROOT):
+        return profile.DockerProfile(root, profile.PODMAN_SOCKET, True, 'fixture', 'podman-v1')
+
     def test_default_root_allows_valid_historical_runtime(self):
         profile.runtime_profile(self.runtime(), self.write_runtime("VOLUME_ROOT = '/var/lib/docker'\n"))
 
@@ -165,6 +252,21 @@ class RuntimeProfileTests(unittest.TestCase):
     def test_default_root_still_refuses_malformed_runtime(self):
         with self.assertRaisesRegex(profile.ProfileError, 'unsupported_runtime_profile'):
             profile.runtime_profile(self.runtime(), self.write_runtime('def malformed(:\n'))
+
+    def test_podman_runtime_requires_the_podman_marker(self):
+        root = self.write_runtime("DOCKER_PROFILE_VERSION = 'local-v1'\nPODMAN_PROFILE_VERSION = 'podman-v1'\n")
+        profile.runtime_profile(self.podman_runtime(), root)
+        profile.runtime_profile(self.podman_runtime(profile.DEFAULT_ROOT), root)
+        for text in ("DOCKER_PROFILE_VERSION = 'local-v1'\n", "PODMAN_PROFILE_VERSION = 'local-v1'\n",
+                     "PODMAN_PROFILE_VERSION = 'podman-v1'\nPODMAN_PROFILE_VERSION = 'other'\n",
+                     "def helper():\n    PODMAN_PROFILE_VERSION = 'podman-v1'\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(profile.ProfileError, 'unsupported_runtime_profile'):
+                profile.runtime_profile(self.podman_runtime(), self.write_runtime(text))
+
+    def test_the_baked_local_v1_validator_still_admits_this_checkout(self):
+        checkout = profile.Path(__file__).resolve().parent.parent
+        profile.runtime_profile(self.runtime('/srv/custom root'), checkout)
+        profile.runtime_profile(self.podman_runtime(), checkout)
 
     def test_cli_modes_keep_daemon_validation_separate_from_ast_read(self):
         root = self.write_runtime("DOCKER_PROFILE_VERSION = 'local-v1'\n")

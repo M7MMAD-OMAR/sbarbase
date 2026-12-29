@@ -26,6 +26,8 @@ if name == 'docker':
     if args[:1] != ['--host'] or args[1] != ('unix:///var/run/docker.sock' if config.get('runtime') else 'unix://' + config['socket']):
         sys.exit(88)
     args = args[2:]
+    if args == ['--version']:
+        output(config.get('docker_cli_version', 'Docker version 29.0.5, build fixture'))
     if args[:2] == ['info', '--format']:
         if config.get('docker_fail'): sys.exit(1)
         if config.get('raw_info') is not None: output(config['raw_info'])
@@ -63,6 +65,8 @@ if name == 'findmnt':
 if name == 'cat' and args == ['/sys/fs/cgroup/cgroup.controllers']:
     if config.get('cgroup_fail'): sys.exit(1)
     output(config.get('controllers', 'cpuset cpu io memory hugetlb pids rdma misc'))
+if name == 'readlink' and args[-1] in config.get('virtual_paths', {}):
+    output(config['virtual_paths'][args[-1]])
 if name == 'readlink' and args[-1].startswith('/sys/dev/block/'):
     if config.get('device_fail'): sys.exit(1)
     output('/sys/devices/fixture/block/sda/sda1' if config.get('partition') else '/sys/devices/fixture/block/sda')
@@ -74,6 +78,8 @@ if name == 'readlink' and args[-1].startswith('/sys/class/block/'):
 if name == 'stat' and args[-1].endswith('/partition'):
     if config.get('partition'): output('regular file')
     sys.exit(1)
+if name == 'stat' and args[-1] in config.get('virtual_sockets', []):
+    output('socket')
 if config.get('runtime') and name == 'stat' and args[-1] == '/var/run/docker.sock':
     output('socket')
 if config.get('runtime') and name == 'readlink' and args[-1] == '/var/run/docker.sock':
@@ -93,6 +99,7 @@ class ShellAdmissionTests(unittest.TestCase):
         for name in ('host-preflight.sh', 'compose.sh'):
             shutil.copy2(SOURCE / 'deploy' / name, self.checkout / 'deploy' / name)
         shutil.copy2(SOURCE / 'compose.yaml', self.checkout / 'compose.yaml')
+        shutil.copy2(SOURCE / 'compose.podman.yaml', self.checkout / 'compose.podman.yaml')
         self.data = self.base / 'docker data'
         self.data.mkdir()
         (self.data / 'unchanged').write_text('fixture')
@@ -263,6 +270,102 @@ class ShellAdmissionTests(unittest.TestCase):
         result = self.run_shell(['up'], info={'SecurityOptions': [
             'name=apparmor,profile=default', 'name=seccomp,profile=builtin', 'name=cgroupns']})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    # The podman-v1 projection measured on a rootful Podman 6.2.1 (Fedora 45) through the
+    # real docker:29-cli: see docs/engineering/HOST-PREFLIGHT.md.
+    def podman_projection(self):
+        return {'OSType': 'linux', 'Architecture': 'amd64', 'OperatingSystem': 'fedora',
+                'Name': 'fixture-node', 'ID': '3b71c9aa-9d45-4f62-8a3f-2e0d47c1f5b6',
+                'DockerRootDir': str(self.data), 'CgroupVersion': '2', 'CgroupDriver': 'systemd',
+                'Driver': 'overlay', 'SecurityOptions': ['name=seccomp,profile=default', 'name=selinux'],
+                'DriverStatus': [['Backing Filesystem', 'xfs'], ['Supports d_type', 'true']],
+                'ServerVersion': '6.2.1', 'DefaultRuntime': 'crun',
+                'MemoryLimit': True, 'SwapLimit': False, 'CpuCfsPeriod': False, 'CpuCfsQuota': False,
+                'CPUShares': False, 'PidsLimit': True}
+
+    def podman_refusal(self, code, change=None, info=None):
+        original = json.loads(json.dumps(self.config))
+        try:
+            self.refusal(code, changes=change, info={**self.podman_projection(), **(info or {})},
+                         env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'})
+        finally:
+            self.config.clear()
+            self.config.update(original)
+
+    def test_podman_v1_measured_projection_passes_with_the_podman_pass_line(self):
+        result = self.run_shell(env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
+                                changes={'filesystem': 'xfs', 'source': '/dev/sda'},
+                                info=self.podman_projection())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'podman-v1 preflight passed; supported-profile acceptance unproven; production unproven\n')
+        # The real Docker CLI is probed before the daemon, then the fixed 20 field projection.
+        queries = [row['args'][2:] for row in self.journal() if row['tool'] == 'docker']
+        self.assertEqual(queries[0], ['--version'])
+        self.assertEqual(queries[1][:2], ['info', '--format'])
+
+    def test_podman_v1_defaults_select_the_podman_socket_and_graph_root(self):
+        # The fixture resolves the default podman paths onto owned fixture paths: a wrong
+        # default would read the real /var/run/docker.sock or /var/lib/docker instead.
+        self.config.update({'virtual_paths': {'/run/podman/podman.sock': str(self.socket_path),
+                                              '/var/lib/containers/storage': str(self.data)}})
+        projection = self.podman_projection()
+        projection['DockerRootDir'] = '/var/lib/containers/storage'
+        declared = (self.env.pop('SBARBASE_DOCKER_SOCKET'), self.env.pop('SBARBASE_DOCKER_DATA_ROOT'))
+        try:
+            result = self.run_shell(env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
+                                    changes={'filesystem': 'xfs', 'source': '/dev/sda'}, info=projection)
+        finally:
+            self.env['SBARBASE_DOCKER_SOCKET'], self.env['SBARBASE_DOCKER_DATA_ROOT'] = declared
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'podman-v1 preflight passed; supported-profile acceptance unproven; production unproven\n')
+
+    def test_podman_v1_refusals(self):
+        cases = [('docker_cli_unsupported', {'docker_cli_version': 'podman version 6.2.1'}, {}),
+                 ('rootless_daemon_unvalidated', {}, {'SecurityOptions': ['name=seccomp,profile=default', 'name=rootless']}),
+                 ('security_profile_unvalidated', {}, {'SecurityOptions': ['name=seccomp,profile=default', 'name=selinux', 'name=cgroupns']}),
+                 ('security_profile_unvalidated', {}, {'SecurityOptions': ['name=selinux']}),
+                 ('security_profile_unvalidated', {}, {'SecurityOptions': ['name=seccomp,profile=builtin', 'name=selinux', 'name=userns']}),
+                 ('admission_unproven', {}, {'DefaultRuntime': 'runsc'}),
+                 ('daemon_version_unvalidated', {}, {'ServerVersion': '4.19.1'}),
+                 ('daemon_info_invalid', {}, {'SwapLimit': '<no value>'})]
+        for code, change, info in cases:
+            with self.subTest(code=code):
+                self.podman_refusal(code, change=change, info=info)
+
+    def test_podman_v1_resource_booleans_accept_false_without_losing_the_enforced_ones(self):
+        result = self.run_shell(env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
+                                changes={'filesystem': 'xfs', 'source': '/dev/sda'}, info=self.podman_projection())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.podman_refusal('resource_feature_unavailable', info={'MemoryLimit': False})
+        self.podman_refusal('resource_feature_unavailable', info={'PidsLimit': False})
+        self.podman_refusal('daemon_info_invalid', info={'CpuCfsPeriod': 'garbage'})
+
+    def test_amd64_host_and_daemon_architecture_is_podman_v1_only(self):
+        self.refusal('architecture_unvalidated', changes={'host_arch': 'amd64'})
+        self.config.pop('host_arch')
+        self.refusal('daemon_architecture_unvalidated', info={'Architecture': 'amd64'})
+        result = self.run_shell(changes={'host_arch': 'amd64'}, env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
+                                info=self.podman_projection())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'podman-v1 preflight passed; supported-profile acceptance unproven; production unproven\n')
+
+    def test_podman_v1_compose_journey_keeps_the_pinned_sources_and_profile(self):
+        result = self.run_shell(['up'], env={'SBARBASE_DOCKER_PROFILE': 'podman-v1'},
+                                changes={'filesystem': 'xfs', 'source': '/dev/sda'}, info=self.podman_projection())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mutation = self.journal('mutations.jsonl')[0]
+        args = mutation['args']
+        self.assertEqual(args[args.index('-f') + 1], str(self.checkout / 'compose.yaml'))
+        self.assertEqual(args[args.index('-f', args.index('-f') + 1) + 1], str(self.checkout / 'compose.podman.yaml'))
+        self.assertEqual(args[-3:], ['up', '--detach', '--build'])
+        self.assertEqual(mutation['env']['SBARBASE_DOCKER_PROFILE'], 'podman-v1')
+        self.assertEqual(mutation['env']['DOCKER_HOST'], 'unix://' + str(self.socket_path))
+
+    def test_podman_v1_driver_overlay_xfs_dtype_evidence_is_still_required(self):
+        self.podman_refusal('xfs_dtype_unavailable', change={'filesystem': 'xfs', 'source': '/dev/sda'},
+                            info={'DriverStatus': [['Supports d_type', 'false']]})
+        self.podman_refusal('xfs_dtype_unproven', change={'filesystem': 'xfs', 'source': '/dev/sda'},
+                            info={'DriverStatus': [['Backing Filesystem', 'xfs']]})
 
     def test_resource_features_fail_closed(self):
         for name in ('MemoryLimit', 'SwapLimit', 'CpuCfsPeriod', 'CpuCfsQuota', 'CPUShares', 'PidsLimit'):
