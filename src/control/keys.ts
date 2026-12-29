@@ -1,4 +1,4 @@
-import {Database} from 'bun:sqlite';
+import {Database,type Statement} from 'bun:sqlite';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {chmodSync} from 'node:fs';
 import {hasSchema,migrateStore,refuseNewer} from './store-version';
@@ -23,6 +23,9 @@ const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
  */
 export class KeyStore {
   private db:Database;
+  /** The key lookup compiled once here instead of through db.query()'s statement cache.
+   * Stateless: environment, digest and epoch all arrive as bound parameters. */
+  private stResolve:Statement<{kind:KeyKind},[string,string,number]>;
   private epoch:(runtime:string)=>number=()=>0;
   useRuntimeEpoch(provider:(runtime:string)=>number){this.epoch=provider;}
   /** While an upgrade waits for its health checks, the supervisor's probe presents a per-start
@@ -30,6 +33,9 @@ export class KeyStore {
    * store is read on every probe exactly as for an application. */
   confirmationProbe?:(environment:string,token:string)=>boolean;
   constructor(path:string) {
+    // Same raise as Catalog's (see there): bun:sqlite's default 20 slot db.query() cache
+    // stops serving hits once a store has run more distinct statements than it holds.
+    Database.MAX_QUERY_CACHE_SIZE=Math.max(Database.MAX_QUERY_CACHE_SIZE,1024);
     this.db=new Database(path,{create:true,strict:true});
     try {
       this.db.exec('PRAGMA busy_timeout=5000;');
@@ -37,6 +43,7 @@ export class KeyStore {
       if(path!==':memory:') chmodSync(path,0o600);
       this.db.exec('PRAGMA journal_mode=DELETE;');
       this.migrate();
+      this.stResolve=this.db.prepare<{kind:KeyKind},[string,string,number]>('SELECT kind FROM api_keys WHERE environment=? AND digest=? AND revoked_at IS NULL AND runtime_epoch=?');
     } catch(error) {this.db.close();throw error;}
   }
   private migrate() {
@@ -71,9 +78,7 @@ export class KeyStore {
   }
   resolve(environment:string,token:string):KeyKind|null {
     if(token.length>8192) return null;
-    const row=this.db.query<{kind:KeyKind},[string,string,number]>(
-      'SELECT kind FROM api_keys WHERE environment=? AND digest=? AND revoked_at IS NULL AND runtime_epoch=?'
-    ).get(environment,digest(token),this.epoch(environment));
+    const row=this.stResolve.get(environment,digest(token),this.epoch(environment));
     if(row)return row.kind;
     return this.confirmationProbe?.(environment,token)?'publishable':null;
   }

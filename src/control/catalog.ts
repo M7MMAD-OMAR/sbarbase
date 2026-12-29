@@ -1,4 +1,4 @@
-import {Database} from 'bun:sqlite';
+import {Database,type Statement} from 'bun:sqlite';
 import {ENVIRONMENT_LIMIT,GATEWAY} from '../gateway/shares';
 import {DEFAULT_NEW_MODE,HOLD_MS,ON_DEMAND_BY_DEFAULT,ON_DEMAND_SERVICES,WAKES_PER_HOUR,WAKE_WINDOW_MS,idleMinutes,isMode,validIdleMinutes,type Mode,type OnDemandService} from './on-demand-policy';
 import {NOTIFY_EVERY_MS,UNUSED_CEILING_DAYS,UNUSED_FLOOR_DAYS,unusedDays} from './service-hints';
@@ -199,6 +199,13 @@ export function invitationEmail(value:string):string {
 
 export class Catalog {
   private db:Database;
+  /** The per-request gateway reads, compiled once here instead of through db.query()'s
+   * statement cache. Statement objects are stateless: every value is a bound parameter,
+   * so a reused statement behaves exactly like a freshly compiled one. */
+  private stRuntimeReady:Statement<{environment:string},[string]>;
+  private stRuntimeEpoch:Statement<{epoch:number},[string]>;
+  private stRuntimeDeleted:Statement<unknown,[string,string]>;
+  private stRuntimeRouting:Statement<{revision:number;maintenance:number;placement:string|null},[string]>;
   readonly managementSecurity:ManagementSecurity;
   private channels:NotificationChannel[];
   private readonly lifecycleAdmission:LifecycleAdmission|undefined;
@@ -207,6 +214,12 @@ export class Catalog {
   durableInventory:((runtime:string,installation:string)=>Promise<LifecycleResource[]>)|undefined;
   constructor(path:string,options?:{channels?:NotificationChannel[];lifecycleAdmission?:LifecycleAdmission}) {
     this.lifecycleAdmission=options?.lifecycleAdmission;
+    // bun:sqlite keeps db.query() statements in an LRU of Database.MAX_QUERY_CACHE_SIZE
+    // entries, 20 by default. This store compiles more than 20 distinct statements while
+    // opening (schema checks, migration), and on Bun 1.3.14 a cache that has overflowed
+    // once stops serving hits altogether, so every later read recompiled. Raise it once
+    // per process, before any store opens, past the ~200 distinct statements src runs.
+    Database.MAX_QUERY_CACHE_SIZE=Math.max(Database.MAX_QUERY_CACHE_SIZE,1024);
     this.db=new Database(path,{create:true,strict:true});
     this.managementSecurity=new ManagementSecurity(this.db);
     if(path!==':memory:') chmodSync(path,0o600);
@@ -388,6 +401,11 @@ export class Catalog {
       CREATE INDEX IF NOT EXISTS notification_outbox_at ON notification_outbox(at);
       CREATE INDEX IF NOT EXISTS notification_outbox_expiry ON notification_outbox(expires_at);`);
     this.migrate();
+    this.stRuntimeReady=this.db.prepare<{environment:string},[string]>("SELECT environment FROM provision_jobs WHERE runtime=? AND state='succeeded' AND NOT EXISTS (SELECT 1 FROM environment_lifecycle l WHERE l.runtime=provision_jobs.runtime AND l.state!='active')");
+    this.stRuntimeEpoch=this.db.prepare<{epoch:number},[string]>('SELECT epoch FROM environment_lifecycle WHERE runtime=?');
+    this.stRuntimeDeleted=this.db.prepare<unknown,[string,string]>(`SELECT 1 FROM deleted_runtimes WHERE runtime=? UNION ALL
+      SELECT 1 FROM environment_lifecycle WHERE runtime=? AND state!='active'`);
+    this.stRuntimeRouting=this.db.prepare<{revision:number;maintenance:number;placement:string|null},[string]>('SELECT revision,maintenance,placement FROM runtime_routing WHERE runtime=?');
   }
   /** One ladder, one transaction, recorded in PRAGMA user_version. A catalog written by a
    * newer release is refused rather than read with rules it was not written for. */
@@ -1652,8 +1670,7 @@ export class Catalog {
     this.record(actor,action,environment,detail);
   }
   runtimeReady(runtime:string):boolean {
-    return !!this.db.query<{environment:string},[string]>(
-      "SELECT environment FROM provision_jobs WHERE runtime=? AND state='succeeded' AND NOT EXISTS (SELECT 1 FROM environment_lifecycle l WHERE l.runtime=provision_jobs.runtime AND l.state!='active')").get(runtime);
+    return !!this.stRuntimeReady.get(runtime);
   }
   getProvision(actor:string,environment:string):ProvisionJob {
     this.environmentProject(actor,environment,['owner','admin','viewer']);
@@ -2019,7 +2036,7 @@ export class Catalog {
       'SELECT resource,state,outcome,reclaimed_bytes FROM lifecycle_effects WHERE operation=?').all(row.operation)};
   }
   runtimeEpoch(runtime:string):number {
-    return this.db.query<{epoch:number},[string]>('SELECT epoch FROM environment_lifecycle WHERE runtime=?').get(runtime)?.epoch??0;
+    return this.stRuntimeEpoch.get(runtime)?.epoch??0;
   }
   lifecycle(actor:string,environment:string):LifecycleOperation|null {
     this.retainedProject(actor,environment,['owner','admin']);
@@ -2188,8 +2205,7 @@ export class Catalog {
   }
   /** A runtime whose environment was deleted: the gateway answers it like a revoked key. */
   runtimeDeleted(runtime:string):boolean {
-    return !!this.db.query(`SELECT 1 FROM deleted_runtimes WHERE runtime=? UNION ALL
-      SELECT 1 FROM environment_lifecycle WHERE runtime=? AND state!='active'`).get(runtime,runtime);
+    return !!this.stRuntimeDeleted.get(runtime,runtime);
   }
   /** Re-links an environment restored from a backup of another installation to its recorded
    * organization and project, keeping every recorded id and the runtime id, and queues its
@@ -2257,8 +2273,7 @@ export class Catalog {
     }).immediate();
   }
   runtimeRouting(runtime:string):RuntimeRouting {
-    const row=this.db.query<{revision:number;maintenance:number;placement:string|null},[string]>(
-      'SELECT revision,maintenance,placement FROM runtime_routing WHERE runtime=?').get(runtime);
+    const row=this.stRuntimeRouting.get(runtime);
     if(!row)return {revision:0,maintenance:false,placement:null};
     const routing={revision:row.revision,maintenance:row.maintenance===1,
       placement:row.placement===null?null:validatePlacement(JSON.parse(row.placement))};
