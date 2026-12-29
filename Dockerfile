@@ -4,7 +4,7 @@
 # runtime is tested with. openssh-client provides the ssh-keygen that verifies
 # signed release tags (lab/release_channel.py); tzdata lets TZ name a zone such as
 # Asia/Dubai for the maintenance window of automatic updates. See docs/guides/docker.md.
-# Every image name is fully qualified: Buildah resolves a short name only with a TTY (measured 2026-12-29).
+# Every image name is fully qualified: without a TTY, Buildah fails a short name it cannot confirm (measured 2026-12-29 while the image was absent from the local store), and the fully qualified spelling depends on neither the local store nor a TTY.
 FROM docker.io/library/ubuntu:26.04@sha256:3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e
 COPY --from=docker.io/oven/bun:1.3.14@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4 /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=docker.io/library/docker:29-cli@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c /usr/local/bin/docker /usr/local/bin/docker

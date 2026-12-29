@@ -10,8 +10,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
-# Reviewed external inputs, spelled fully: Buildah resolves a short name only with a TTY
-# (measured 2026-12-29), so any other spelling here refuses as an external image.
+# Reviewed external inputs, spelled fully: without a TTY, Buildah fails a short name
+# it cannot confirm (measured 2026-12-29 while the image was absent from the local
+# store), so any other spelling here refuses as an external image.
 IMAGES = {
     'docker.io/library/ubuntu:26.04': '3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e',
     'docker.io/oven/bun:1.3.14': 'e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4',
@@ -187,7 +188,7 @@ class RuntimeBuildInputTests(unittest.TestCase):
 
     def test_short_named_but_digest_pinned_images_refuse(self):
         # The reviewed spelling is the fully qualified one even at the reviewed digest:
-        # Buildah resolves a short name only with a TTY (measured 2026-12-29).
+        # under Buildah a short name depends on the local store state (measured 2026-12-29).
         for qualified, short in (('FROM docker.io/library/ubuntu', 'FROM ubuntu'),
                                  ('--from=docker.io/oven/bun', '--from=oven/bun'),
                                  ('--from=docker.io/library/docker', '--from=docker')):

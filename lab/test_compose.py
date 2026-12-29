@@ -53,10 +53,11 @@ class ComposeTests(unittest.TestCase):
 
     def test_the_image_carries_the_tested_interpreter(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
-        # Fully qualified names: Buildah resolves a short name only with a TTY.
+        # Fully qualified names: under Buildah a short name depends on the local store state.
         self.assertIn('FROM docker.io/library/ubuntu:26.04@sha256:', dockerfile)
         self.assertIn('python3-cryptography', dockerfile)
         self.assertIn('COPY --from=docker.io/oven/bun:1.3.14@sha256:', dockerfile)
+        self.assertIn('COPY --from=docker.io/library/docker:29-cli@sha256:', dockerfile)
         start = (ROOT / 'deploy/container/start.sh').read_text()
         self.assertIn('exec /usr/bin/python3 lab/dev.py', start)
         # A clean host has none of the pinned images; the supervisor does not pull them.
