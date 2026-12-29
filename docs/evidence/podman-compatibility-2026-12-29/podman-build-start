@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Phase 1: build the control image from compose.yaml with the host's own compose provider (podman-compose).
+# Runs detached on the second machine and writes a log; nothing else is started.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+MIRROR=/home/<user>/R/Projects/P/sbarbase
+mkdir -p "$W"
+cd "$MIRROR" || exit 1
+rm -f "$W/build.done"
+nohup sudo env PATH="$PATH" SBARBASE_ROOT="$MIRROR" COMPOSE_PROJECT_NAME=sbrprobe SBARBASE_DOCKER_SOCKET=/run/podman/podman.sock SBARBASE_DOCKER_DATA_ROOT=/var/lib/containers/storage \
+  podman compose --env-file /dev/null -f "$MIRROR/compose.yaml" build --no-cache > "$W/build.log" 2>&1 < /dev/null &
+echo "started pid=$! log=$W/build.log"

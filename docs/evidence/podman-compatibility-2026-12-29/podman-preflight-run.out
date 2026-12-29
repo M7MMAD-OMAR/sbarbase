@@ -1,0 +1,26 @@
+docker-compose: OK
+compose plugin v5.8.1 installed
+docker: Docker version 29.8.2, build 7fc2dff | compose: 5.8.1 | podman: podman version 6.2.1
+--- compose config of the podman-v1 sources (real plugin against the Podman socket)
+config exit=0
+    restart: unless-stopped
+    cgroup: host
+      SBARBASE_DOCKER_PROFILE: podman-v1
+    image: sbarbase:local
+    init: true
+    network_mode: host
+    security_opt:
+      - label=disable
+== preflight host mode, podman-v1 -> exit=0
+podman-v1 preflight passed; supported-profile acceptance unproven; production unproven
+== preflight runtime mode as the controller runs it, podman-v1 (outside a container the data root is writable, so a refusal here is expected) -> exit=1
+Docker profile refused [controller_data_root_access_mismatch]: The controller data root mount is not read only. Action: Use the declared read only controller data root bind mount.
+== compose.sh check with podman-v1 (the operator's entry point) -> exit=0
+podman-v1 preflight passed; supported-profile acceptance unproven; production unproven
+== local-v1 against the Podman socket (must refuse) -> exit=1
+Docker profile refused [daemon_architecture_unvalidated]: The daemon architecture is outside the candidate scope. Action: Use a Linux x86_64 Docker Engine.
+== podman-v1 with the shim first on PATH (must refuse docker_cli_unsupported) -> exit=1
+Docker profile refused [docker_cli_unsupported]: The docker command on PATH is missing or it is the podman-docker shim. Action: Install the real Docker CLI (it reports Docker version, not podman version) and make it the docker command the preflight runs.
+== podman-v1 declared with the Docker defaults left in place (socket /var/run/docker.sock, root /var/lib/docker; must refuse, no such engine here) -> exit=1
+Docker profile refused [configured_path_unavailable]: A configured path does not exist or cannot be resolved. Action: Provision the path independently and retry; preflight never creates it.
+end of probes

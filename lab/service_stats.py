@@ -77,25 +77,6 @@ def thresholds():
             'diskCriticalBytes': host_watch.DISK_CRITICAL[0], 'diskCriticalShare': host_watch.DISK_CRITICAL[1]}
 
 
-def filesystems(root=ROOT, run=None, usage=shutil.disk_usage):
-    """Free and total bytes of the filesystems Sbarbase writes to, the ones lab/host_watch.py watches: the checkout (state, backups) and Docker's
-    data root (images, volumes, the build cache), reported once when they are the same filesystem. An unreadable one is left out, never zero."""
-    out = {}
-    try:
-        used = usage(root)
-        out['checkout'] = {'availableBytes': used.free, 'totalBytes': used.total}
-    except OSError:
-        pass
-    try:
-        data_root = (run or docker)('info', '--format', '{{.DockerRootDir}}').strip()
-        if data_root and os.stat(data_root).st_dev != os.stat(root).st_dev:
-            used = usage(data_root)
-            out['docker'] = {'availableBytes': used.free, 'totalBytes': used.total}
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        pass
-    return out
-
-
 def docker(*args):
     result = subprocess.run(docker_profile.docker_command(*args), capture_output=True, text=True, timeout=20)
     if result.returncode:
@@ -123,8 +104,35 @@ class ServiceStats:
         self.worker = None
         self.cache = None
         self.cache_at = None
+        # Docker's data root, read once for this process (lab/host_watch.py keeps its own the same way).
+        self.docker_root = None
         # A slow `docker system df` must not hold up the memory figures: a short wait, and an unreadable size is simply not written.
         self.size = size or (lambda: build_cache.size(lambda *args: build_cache.docker(*args, timeout=30)))
+
+    def filesystems(self, root=ROOT, usage=shutil.disk_usage):
+        """Free and total bytes of the filesystems Sbarbase writes to, the ones lab/host_watch.py watches: the checkout (state, backups) and Docker's
+        data root (images, volumes, the build cache), reported once when they are the same filesystem. An unreadable one is left out, never zero.
+        The data root is read once per process (``self.docker_root``): an answer that fails is asked for again on the next sample until one arrives,
+        and a root that moves mid-flight is noticed at the next process start, which is what host_watch does too."""
+        out = {}
+        try:
+            used = usage(root)
+            out['checkout'] = {'availableBytes': used.free, 'totalBytes': used.total}
+        except OSError:
+            pass
+        if self.docker_root is None:
+            try:
+                self.docker_root = self.run('info', '--format', '{{.DockerRootDir}}').strip() or ''
+            except Exception:  # noqa: BLE001: asked again on the next sample
+                self.docker_root = None
+        if self.docker_root:
+            try:
+                if os.stat(self.docker_root).st_dev != os.stat(root).st_dev:
+                    used = usage(self.docker_root)
+                    out['docker'] = {'availableBytes': used.free, 'totalBytes': used.total}
+            except OSError:
+                pass
+        return out
 
     def sample(self):
         """One sample, written. A failure leaves the previous file, so the console sees its age."""
@@ -139,7 +147,7 @@ class ServiceStats:
                 self.cache, self.cache_at = {**measured, 'at': int(now * 1000)}, now
         try:
             document = {'version': 1, 'capturedAt': int(now * 1000), 'containers': parse(output), 'costs': costs(), 'thresholds': thresholds(),
-                        'filesystems': filesystems(run=self.run)}
+                        'filesystems': self.filesystems()}
             if self.cache:
                 document['buildCache'] = self.cache
             write(self.path, document)

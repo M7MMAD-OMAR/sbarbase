@@ -284,6 +284,8 @@ IO_FLAG_NAMES = ('--device-read-bps', '--device-write-bps',
 # Where the installation's volumes live, so the device is read from the host
 # rather than written down here.
 DOCKER_PROFILE_VERSION = 'local-v1'
+# The podman-v1 marker the runtime validator reads from this checkout (lab/docker_profile.py).
+PODMAN_PROFILE_VERSION = 'podman-v1'
 VOLUME_ROOT = '/var/lib/docker'
 _device = {}
 

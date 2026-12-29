@@ -46,12 +46,12 @@
     {
       "id": "compose",
       "path": "compose.yaml",
-      "sha256": "3becfab2b073179e81efdcc40c94e50e94084ffd1e67e9c87ee1322f8164562e"
+      "sha256": "d85100a4b648458a724ae4e4fbe4015e1d3b631de3266751af511bb9b9f5ef5a"
     },
     {
       "id": "host-config",
       "path": "lab/docker_profile.py",
-      "sha256": "74ff56108b48c9c23b660442622779861c82a0d9adbab84b3474159dc416f3be"
+      "sha256": "dea972842b825d968291f5404e7d928243d9735ccb30dfbd90eb77f5d5d8bd46"
     },
     {
       "id": "catalog-schema",

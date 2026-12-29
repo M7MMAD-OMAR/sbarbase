@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Phase 1 probes of the Podman engine plan, second pass: the rootful engine through sudo.
+# Measures only. The rootful engine on this host carries no containers of any other project.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+mkdir -p "$W"
+SOCK=/run/podman/podman.sock
+DIG=docker.io/library/docker:29-cli@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+FORMAT='{{.OSType}}{{println}}{{.Architecture}}{{println}}{{.OperatingSystem}}{{println}}{{.Name}}{{println}}{{.ID}}{{println}}{{.DockerRootDir}}{{println}}{{.CgroupVersion}}{{println}}{{.CgroupDriver}}{{println}}{{.Driver}}{{println}}{{range .SecurityOptions}}{{printf "%s|" .}}{{end}}{{println}}{{.MemoryLimit}}{{println}}{{.SwapLimit}}{{println}}{{.CPUCfsPeriod}}{{println}}{{.CPUCfsQuota}}{{println}}{{.CPUShares}}{{println}}{{.PidsLimit}}{{println}}{{range .DriverStatus}}{{index . 0}}={{index . 1}}{{printf "|"}}{{end}}{{println}}{{.ServerVersion}}{{println}}{{.DefaultRuntime}}{{println}}SBARBASE-PREFLIGHT-V1'
+
+echo "== rootful socket =="
+sudo ls -lZ "$SOCK"
+echo "unit settings:"; systemctl cat podman.socket 2>/dev/null | grep -E '^(ListenStream|SocketMode|SocketGroup|SocketUser|Service)'
+echo "groups on host: $(getent group | awk -F: '$1=="docker"||$1=="podman"{print $1":"$3":"$4}' | tr '\n' ' ')"
+
+echo; echo "== rootful podman info =="
+sudo podman info --format 'graphRoot={{.Store.GraphRoot}} runroot={{.Store.RunRoot}} driver={{.Store.GraphDriverName}} cgroupVersion={{.Host.CgroupVersion}} cgroupManager={{.Host.CgroupManager}} runtime={{.Host.OCIRuntime.Name}} rootless={{.Host.Security.Rootless}} selinux={{.Host.Security.SELinux}} apparmor={{.Host.Security.AppArmorEnabled}}' 2>&1 | cut -c1-400
+echo "rootful containers running: $(sudo podman ps -q | wc -l)"
+echo "rootful images: $(sudo podman images -q | wc -l)"
+
+echo; echo "== API through the rootful socket (raw JSON) =="
+code=$(sudo curl -s -o "$W/info.json" -w '%{http_code}' --unix-socket "$SOCK" http://d/v1.42/info); echo "GET /v1.42/info -> HTTP $code"
+code=$(sudo curl -s -o "$W/version.json" -w '%{http_code}' --unix-socket "$SOCK" http://d/v1.42/version); echo "GET /v1.42/version -> HTTP $code"
+sudo chown "$(id -u)" "$W/info.json" "$W/version.json" 2>/dev/null
+python3 - "$W/info.json" "$W/version.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    keys = ['OSType','Architecture','OperatingSystem','Name','ID','DockerRootDir','CgroupVersion','CgroupDriver','Driver',
+            'SecurityOptions','MemoryLimit','SwapLimit','CPUCfsPeriod','CPUCfsQuota','CPUShares','CPUCFSQuota','PidsLimit',
+            'DriverStatus','ServerVersion','DefaultRuntime','ApiVersion','KernelVersion','IndexServerAddress','Containers','Images']
+    for k in keys:
+        if k in d:
+            print(f'{k} = {json.dumps(d[k])[:320]}')
+    print('top-level keys:', len(d), '| missing of the 19:', [k for k in ['OSType','Architecture','OperatingSystem','Name','ID','DockerRootDir','CgroupVersion','CgroupDriver','Driver','SecurityOptions','MemoryLimit','SwapLimit','CPUCfsPeriod','CPUCfsQuota','CPUShares','PidsLimit','DriverStatus','ServerVersion','DefaultRuntime'] if k not in d])
+except Exception as e:
+    print('info not JSON:', e)
+try:
+    v = json.load(open(sys.argv[2]))
+    print('version endpoint:', {k: v.get(k) for k in ('Version','ApiVersion','MinAPIVersion','Os','Arch','KernelVersion','GoVersion','GitCommit','BuildTime')})
+except Exception as e:
+    print('version not JSON:', e)
+PY
+
+echo; echo "== the real docker:29-cli (29.8.2) against the rootful socket: the 20-field format =="
+sudo env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" info --format "$FORMAT" > "$W/fmt-cli.txt" 2>"$W/fmt-cli.err"; echo "exit=$?"
+cat -n "$W/fmt-cli.txt" | cut -c1-300; head -c 300 "$W/fmt-cli.err"
+echo "--- version:"; sudo env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" version --format 'client={{.Client.Version}} server={{.Server.Version}} api={{.Server.APIVersion}} min={{.Server.MinAPIVersion}} os/arch={{.Server.Os}}/{{.Server.Arch}} components={{len .Server.Components}}' 2>&1 | head -n 2
+echo "--- a few verbs the controller uses, read only:"
+for args in "ps -a --format {{.ID}} {{.Names}}" "images --format {{.ID}} {{.Repository}}:{{.Tag}}" "network ls --format {{.ID}} {{.Name}} {{.Driver}}" "volume ls --format {{.Name}}" "info --format {{.IndexServerAddress}}" "system df --format {{.Type}}"; do
+  out=$(sudo env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" $args 2>&1 | head -n 3 | tr '\n' ';'); echo "  docker $args -> exit=$? | $out" | cut -c1-240
+done
+echo "--- inspect of a container: start one rootful from a tiny cached image and read the fields the controller reads"
+sudo podman images --format '{{.Repository}}:{{.Tag}}' | grep -E 'docker.io/library/docker' | head -n 2
+cid=$(sudo podman run -d --rm --pull=never --name sbarbase-probe-tmp --label io.sbarbase.owner=probe --network none "$DIG" sleep 60 2>&1 | tail -n 1); echo "run -> ${cid:0:12}"
+if [ ${#cid} -gt 20 ]; then
+  sudo env -i PATH="$PATH" LC_ALL=C timeout 15 "$W/docker-cli" --host "unix://$SOCK" inspect "$cid" > "$W/inspect.json" 2>"$W/inspect.err"; echo "inspect exit=$?"
+  sudo chown "$(id -u)" "$W/inspect.json" 2>/dev/null
+  python3 - "$W/inspect.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))[0]
+    print('top keys:', sorted(d.keys())[:40])
+    print('Id:', d.get('Id",""'.split('"')[0]) if False else str(d.get('Id'))[:20], '| Name:', d.get('Name'), '| Image:', str(d.get('Image'))[:24])
+    hc = d.get('HostConfig', {}); print('HostConfig keys sample:', sorted(k for k in hc.keys())[:60])
+    print('NetworkMode:', hc.get('NetworkMode'), '| RestartPolicy:', hc.get('RestartPolicy'), '| CgroupnsMode:', hc.get('CgroupnsMode'), '| CgroupParent:', hc.get('CgroupParent'), '| Privileged:', hc.get('Privileged'))
+    print('Config.Labels:', d.get('Config', {}).get('Labels'), '| State:', {k: d.get('State', {}).get(k) for k in ('Status','Running','Pid','ExitCode')})
+    nc = d.get('NetworkSettings', {}); print('NetworkSettings keys:', sorted(nc.keys())[:40])
+    print('Image id (Config.Image):', d.get('Config', {}).get('Image'))
+except Exception as e:
+    print('inspect not JSON:', e)
+PY
+  head -c 300 "$W/inspect.err"
+  sudo podman rm -f "$cid" >/dev/null 2>&1; echo "removed"
+fi
+
+echo; echo "== the podman-docker shim with the same query =="
+sudo env -i PATH="$PATH" LC_ALL=C timeout 15 docker --host "unix://$SOCK" info --format "$FORMAT" > "$W/fmt-shim.txt" 2>"$W/fmt-shim.err"; echo "exit=$?"
+cat -n "$W/fmt-shim.txt" | cut -c1-300; head -c 300 "$W/fmt-shim.err"
+echo "--- shim: docker --host unix://$SOCK compose version --short"
+sudo env -i PATH="$PATH" LC_ALL=C timeout 20 docker --host "unix://$SOCK" compose version --short 2>&1 | tail -n 2
+echo "--- shim: docker version --format {{.Server.Version}}"
+sudo env -i PATH="$PATH" LC_ALL=C timeout 15 docker --host "unix://$SOCK" version --format '{{.Server.Version}}' 2>&1 | tail -n 1
+
+echo; echo "== SELinux: a container on the rootful engine reading the socket =="
+for opt in "" "--security-opt label=disable"; do
+  out=$(sudo timeout 30 podman run --rm --pull=never $opt -v "$SOCK:/var/run/docker.sock" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+  echo "plain mount, run with [$opt]: $out" | cut -c1-200
+done
+out=$(sudo timeout 30 podman run --rm --pull=never -v "$SOCK:/var/run/docker.sock:Z" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+echo "mount with :Z: $out" | cut -c1-200
+echo "socket label after the :Z attempt: $(sudo ls -Z "$SOCK" | awk '{print $1}')"
+out=$(sudo timeout 30 podman run --rm --pull=never -v "$SOCK:/var/run/docker.sock:ro,Z" "$DIG" --host unix:///var/run/docker.sock version --format 'server={{.Server.Version}}' 2>&1 | tail -n 1)
+echo "mount with :ro,Z: $out" | cut -c1-200
+
+echo; echo "== rootless facts for the later phase =="
+echo "user socket: $(ls -l /run/user/$(id -u)/podman/podman.sock 2>&1 | cut -c1-90) | user podman.socket: $(systemctl --user is-active podman.socket 2>&1)"
+echo "ip_unprivileged_port_start: $(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null)"
+echo "delegated controllers: $(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers 2>/dev/null)"
+podman info --format 'rootless={{.Host.Security.Rootless}} runtime={{.Host.OCIRuntime.Name}} cgroupManager={{.Host.CgroupManager}} networkCmd={{.Host.NetworkCmd}} rootlessNetns={{.Host.RootlessNetworkCmd}}' 2>&1 | cut -c1-300
+
+echo; echo "== storage of the rootful engine and its mount =="
+root=$(sudo podman info --format '{{.Store.GraphRoot}}'); echo "graph root: $root"; findmnt -n -T "$root" -o SOURCE,FSTYPE,OPTIONS | cut -c1-200
+echo "end of probes"

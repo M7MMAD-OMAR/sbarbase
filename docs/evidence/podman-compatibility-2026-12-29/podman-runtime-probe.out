@@ -1,0 +1,14 @@
+podman info runtime: name=crun path=/usr/bin/crun package=crun-1.31-1.fc45.x86_64
+docker info DefaultRuntime=crun Runtimes={"crun":{"path":"/usr/bin/crun","status":{"org.opencontainers.runtime-spec.features":"{\"ociVersionMin\":\"1.0.0\",\"ociVersionMax\":\"1.1.0+dev\",\"hooks\":[\"prestart\",\"createRuntime\",\"createContainer\",\"startContainer\",\"poststart\",\"poststop\"],\"mountOptions\":[\"rw\",\"rrw\",\"ro\",\"rr
+docker api inspect, default: Runtime=oci
+native inspect, default:     Runtime=oci
+bf858419fda533559c78b0710e2ac43fa19548388c1a59442704d0bd03b48acd
+
+docker api inspect, --runtime crun: Runtime=oci | host path: oci crun
+54ebe7dac055fe3d3a4b0c5cb64876991f4edac410fd7a3a8bf28ccc0934a6eb
+
+docker api inspect, --runtime runc: Runtime=oci
+exec pressure files in the crun container: some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.
+leftover probe containers: 0
+end of probes

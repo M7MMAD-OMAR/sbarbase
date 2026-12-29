@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Phase 1: the verb probe. Every Docker CLI invocation shape the controller uses (from the
+# inventory in ~/.cache/podman-migration-sbarbase/docker-inventory.md), run with the real
+# docker:29-cli against the rootful Podman socket. Read-mostly; creates and removes only
+# objects named sbr-probe-*. Nothing of any other project is touched.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+SOCK=/run/podman/podman.sock
+IMG=docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+D=$W/docker-cli
+P=sbr-probe
+d() { sudo env -i PATH="$PATH" LC_ALL=C timeout 40 "$D" --host "unix://$SOCK" "$@"; }
+t() { label=$1; shift; out=$(d "$@" 2>"$W/err.txt"); code=$?; err=$(head -c 170 "$W/err.txt" | tr '\n' ' '); first=$(printf '%s' "$out" | head -c 190 | tr '\n' ';'); if [ $code -eq 0 ]; then echo "PASS $label | $first"; else echo "FAIL($code) $label | $err"; fi; }
+cg() { pid=$(d inspect --format '{{.State.Pid}}' "$1" 2>/dev/null | tr -d '"'); [ -n "$pid" ] && cut -d: -f3 /proc/$pid/cgroup 2>/dev/null | head -n 1; }
+cgf() { p=$(cg "$1"); for f in "${@:2}"; do printf '  %s=%s' "$f" "$(sudo cat "/sys/fs/cgroup$p/$f" 2>&1 | tr '\n' ' ' | cut -c1-70)"; done; echo; }
+cleanup() { for c in $(d ps -aq --filter label=io.sbarbase.owner=probe 2>/dev/null) $(d ps -aq 2>/dev/null | head -n 0); do d rm -f "$c" >/dev/null 2>&1; done; for n in $(d network ls --format '{{.Name}}' 2>/dev/null | grep "^$P-"); do d network rm "$n" >/dev/null 2>&1; done; for v in $(d volume ls --format '{{.Name}}' 2>/dev/null | grep "^$P-"); do d volume rm "$v" >/dev/null 2>&1; done; for i in $(d images -q sbr-probe-build 2>/dev/null); do d rmi -f "$i" >/dev/null 2>&1; done; }
+cleanup
+printf 'K=V\n' > "$W/env.txt"
+
+echo "== run / create (rows 1-14) =="
+t "r1 run full flag set" run -d --pull=never --name "$P-r1" --label io.sbarbase.owner=probe --label io.sbarbase.tier=x --network none --stop-timeout 30 --memory 128m --memory-swap 128m --cpus 0.5 --pids-limit 32 --cpu-shares 256 --blkio-weight 300 --device-read-bps /dev/null:1mb --device-write-bps /dev/null:1mb --device-read-iops /dev/null:10 --device-write-iops /dev/null:10 --user 100:101 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m --log-opt max-size=5m --log-opt max-file=2 --env-file "$W/env.txt" "$IMG" sleep 300
+d inspect "$P-r1" --format '  HostConfig: Memory={{.HostConfig.Memory}} MemorySwap={{.HostConfig.MemorySwap}} NanoCpus={{.HostConfig.NanoCpus}} CpuShares={{.HostConfig.CpuShares}} BlkioWeight={{.HostConfig.BlkioWeight}} PidsLimit={{.HostConfig.PidsLimit}} StopTimeout={{.HostConfig.StopTimeout}} ReadonlyRootfs={{.HostConfig.ReadonlyRootfs}} CapDrop={{.HostConfig.CapDrop}} SecurityOpt={{.HostConfig.SecurityOpt}} LogConfig={{.HostConfig.LogConfig.Type}} Tmpfs={{.HostConfig.Tmpfs}} BlkioDeviceReadBps={{len .HostConfig.BlkioDeviceReadBps}}' 2>&1 | cut -c1-520
+d inspect "$P-r1" --format '  Config: User={{.Config.User}} Labels={{.Config.Labels}} Env={{.Config.Env}} AppArmor={{.AppArmorProfile}} Mounts={{len .Mounts}}' 2>&1 | cut -c1-300
+echo -n "  cgroup:"; cgf "$P-r1" cpu.max cpu.weight memory.max memory.swap.max pids.max io.max io.bfq.weight
+t "r2 create with healthcheck" create --pull=never --name "$P-r2" --label io.sbarbase.owner=probe --network none --memory 128m --memory-swap 128m --cpus 0.5 --pids-limit 32 --cpu-shares 256 --blkio-weight 300 --log-opt max-size=5m --log-opt max-file=2 --health-cmd "true" --health-interval 30s --health-timeout 10s --health-retries 3 --env-file "$W/env.txt" "$IMG" sleep 300
+d inspect "$P-r2" --format '  Healthcheck={{json .Config.Healthcheck}} StartedAt={{.State.StartedAt}}' 2>&1 | cut -c1-260
+t "r2 start" start "$P-r2"
+t "r3 run --pull never (space form)" run -d --pull never --name "$P-r3" --label io.sbarbase.owner=probe --cpu-shares 256 --blkio-weight 300 --network none --memory 64m --memory-swap 64m --cpus 0.25 --pids-limit 16 --log-opt max-size=5m --log-opt max-file=2 "$IMG" sleep 300
+t "r4 run --rm with entrypoint sh" run --rm --pull never --network none --memory 64m --memory-swap 64m --cpus 0.25 --pids-limit 32 --entrypoint sh "$IMG" -c 'echo r4-ok'
+t "r6 run --restart=no --cidfile" run -d --pull=never --restart=no --cidfile "$W/cid.txt" --name "$P-r6" --label io.sbarbase.owner=probe --network none "$IMG" sleep 300
+echo "  cidfile: $(head -c 20 "$W/cid.txt" 2>&1)"
+t "r9 run --mount volume + cap-add" run -d --pull=never --name "$P-r9" --label io.sbarbase.owner=probe --network none --memory 512m --memory-swap 512m --cpus .5 --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=64m --env K=V --mount type=volume,source=$P-vol,target=/data --cap-add CHOWN --cap-add SETUID --entrypoint sleep "$IMG" 300
+d inspect "$P-r9" --format '  Mounts={{json .Mounts}} CapAdd={{.HostConfig.CapAdd}}' 2>&1 | cut -c1-300
+t "r14 run with published port" run -d --pull=never --name "$P-r14" --label io.sbarbase.owner=probe --memory 64m --memory-swap 64m --cpus .5 --pids-limit 128 -p 127.0.0.1:19090:9000 --entrypoint sleep "$IMG" 300
+d inspect "$P-r14" --format '  PortBindings={{json .HostConfig.PortBindings}}' 2>&1 | cut -c1-200
+
+echo; echo "== networks (rows 35-42) =="
+t "net create icc=false" network create --internal --label io.sbarbase.owner=probe --label io.sbarbase.functions=e1 --opt com.docker.network.bridge.enable_icc=false --subnet 10.97.0.0/24 --gateway 10.97.0.1 "$P-net"
+NID=$(d network inspect --format '{{.Id}}' "$P-net" 2>/dev/null | tr -d '"'); echo "  net id=${NID:0:16}"
+d network inspect "$P-net" --format '  Options={{json .Options}} Driver={{.Driver}} Internal={{.Internal}} Labels={{.Labels}} IPAM.Driver={{.IPAM.Driver}}' 2>&1 | cut -c1-360
+echo "  gateway: $(d network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "$P-net" 2>&1)  subnets: $(d network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$P-net" 2>&1)"
+echo "  host bridge interfaces: $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep '^br-' | tr '\n' ' ')"
+t "r12a run on net" run -d --pull=never --name "$P-r12a" --label io.sbarbase.owner=probe --network "$P-net" --memory 64m "$IMG" sleep 300
+t "r12b run on net" run -d --pull=never --name "$P-r12b" --label io.sbarbase.owner=probe --network "$P-net" --memory 64m "$IMG" sleep 300
+t "r12c network container:" run -d --pull=never --name "$P-r12c" --label io.sbarbase.owner=probe --network "container:$P-r12a" --memory 64m "$IMG" sleep 300
+IPA=$(d inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-r12a" 2>/dev/null); IPB=$(d inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-r12b" 2>/dev/null); echo "  ip a=$IPA b=$IPB"
+t "icc test: a pings b (FAIL means isolated as icc=false asks)" exec "$P-r12a" ping -c 1 -W 2 "$IPB"
+t "network connect --alias" network connect --alias aliasx "$P-net" "$P-r6"
+t "network disconnect --force" network disconnect --force "$P-net" "$P-r6"
+t "network ls --format Name (filter label functions)" network ls --format '{{.Name}}' --filter label=io.sbarbase.functions
+t "network ls --format ID" network ls --format '{{.ID}}' --filter label=io.sbarbase.functions
+t "network ls -q" network ls -q --filter label=io.sbarbase.functions
+t "network ls --quiet --no-trunc" network ls --quiet --no-trunc --filter label=io.sbarbase.functions
+t "network ls --filter name=^NET$" network ls --format '{{.Name}}' --filter "name=^$P-net\$"
+
+echo; echo "== volumes (rows 36-38) =="
+t "volume create --driver local --label" volume create --driver local --label io.sbarbase.owner=probe "$P-vol2"
+t "volume inspect (Labels)" volume inspect --format '{{json .Labels}} {{.Driver}}' "$P-vol2"
+t "volume ls --format Name" volume ls --format '{{.Name}}' --filter label=io.sbarbase.owner=probe
+t "volume rm" volume rm "$P-vol2"
+
+echo; echo "== exec (rows 19-27) =="
+t "exec plain" exec "$P-r2" sh -c 'echo exec-ok'
+t "exec -i with stdin" exec -i "$P-r2" sh -c 'cat'
+t "exec --user 100:101" exec --user 100:101 "$P-r2" /bin/sh -ec 'id -u'
+t "exec pressure files" exec "$P-r2" cat /sys/fs/cgroup/cpu.pressure /sys/fs/cgroup/io.pressure /sys/fs/cgroup/memory.pressure
+t "exec no such container text" exec "$P-nope" sh -c true
+
+echo; echo "== inspect formats and ps (rows 28-34, 62) =="
+t "inspect label" inspect --format '{{index .Config.Labels "io.sbarbase.owner"}}' "$P-r2"
+t "inspect State.Running / StartedAt" inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$P-r2"
+t "inspect json HostConfig (size)" inspect --format '{{json .HostConfig}}' "$P-r2"
+t "container inspect projection" container inspect --format '{{.Id}}|{{.Name}}|{{index .Config.Labels "io.sbarbase.ci.owner"}}|{{.Image}}' "$P-r2"
+t "container ls -aq --no-trunc --filter name=^/NAME$" container ls -aq --no-trunc --filter "name=^/$P-r2\$"
+t "container ls --filter id=" container ls -aq --no-trunc --filter "id=$(d inspect --format '{{.Id}}' "$P-r2" | tr -d '"')"
+t "image inspect Config.Env" image inspect --format '{{json .Config.Env}}' "$IMG"
+t "image inspect RepoDigests" image inspect --format '{{json .RepoDigests}}' "$IMG"
+t "images --format ID REF" images --format '{{.ID}}' "$IMG"
+t "image inspect missing (text matters)" image inspect public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000
+t "run --pull=never missing image (text matters)" run --rm --pull=never public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000 true
+t "ps -q --filter label" ps -q --filter label=io.sbarbase.owner=probe
+t "ps -q --no-trunc --filter label --filter name=^/NAME$" ps -q --no-trunc --filter label=io.sbarbase.owner=probe --filter "name=^/$P-r2\$"
+t "ps -aq --filter network=" ps -aq --filter "network=$P-net"
+t "ps -a --filter label (key only)" ps -a --filter label=io.sbarbase.owner --format '{{.Names}}'
+t "ps -a Names<TAB>State" ps -a --filter label=io.sbarbase.owner=probe --format '{{.Names}}	{{.State}}'
+t "ps -a Names<TAB>Status" ps -a --filter label=io.sbarbase.owner=probe --format '{{.Names}}	{{.Status}}'
+t "ps -a --no-trunc ID Names" ps -a --no-trunc --format '{{.ID}} {{.Names}}' --filter label=io.sbarbase.owner=probe
+t "ps --format Names" ps --format '{{.Names}}' --filter label=io.sbarbase.owner=probe
+t "ps --all --no-trunc --format ID" ps --all --no-trunc --format '{{.ID}}' --filter label=io.sbarbase.owner=probe
+t "ps -a Names Id State" ps -a --format '{{.Names}} {{.Id}} {{.State}}' --filter label=io.sbarbase.owner=probe
+
+echo; echo "== lifecycle (rows 43-53) =="
+t "stop -t 5" stop -t 5 "$P-r2"
+t "start" start "$P-r2"
+t "stop --time 5" stop --time 5 "$P-r2"
+t "start again" start "$P-r2"
+t "stop --timeout 5" stop --timeout 5 "$P-r2"
+t "stop --time -1 (infinite)" stop --time -1 "$P-r2"
+t "start r3" start "$P-r3"
+t "restart -t 10" restart -t 10 "$P-r3"
+t "restart --time 10" restart --time 10 "$P-r3"
+t "rename" rename "$P-r3" "$P-r3b"
+t "kill -s SIGUSR1" kill -s SIGUSR1 "$P-r3b"
+t "kill --signal=KILL" kill --signal=KILL "$P-r3b"
+t "wait" wait "$P-r3b"
+t "logs --tail 60" logs --tail 60 "$P-r1"
+t "logs --timestamps --tail 5" logs --timestamps --tail 5 "$P-r1"
+t "stats MemUsage" stats --no-stream --format '{{.MemUsage}}' "$P-r1"
+t "stats Name<TAB>MemUsage" stats --no-stream --format '{{.Name}}	{{.MemUsage}}' "$P-r1"
+t "stats --no-trunc --no-stream" stats --no-stream --no-trunc --format '{{.Name}}	{{.MemUsage}}	{{.CPUPerc}}' "$P-r1"
+t "stats json" stats --no-stream --format '{{json .}}' "$P-r1"
+echo -n "  pids.max before update:"; cgf "$P-r1" pids.max
+t "update --pids-limit 64" update --pids-limit 64 "$P-r1"
+echo -n "  pids.max after update: "; cgf "$P-r1" pids.max
+echo "  HostConfig.PidsLimit after update: $(d inspect --format '{{.HostConfig.PidsLimit}}' "$P-r1")"
+t "cp container -> host" cp "$P-r1:/etc/hostname" "$W/hostname.copy"
+t "cp host -> container" cp "$W/hostname.copy" "$P-r1:/tmp/h"
+t "exec read copied file" exec "$P-r1" cat /tmp/h
+t "rm" rm "$P-r14"
+t "rm -f" rm -f "$P-r12c"
+t "rm -fv" rm -fv "$P-r9"
+
+echo; echo "== info, system, context (rows 57-61) =="
+echo "  ID call 1: $(d info --format '{{.ID}}')"; echo "  ID call 2: $(d info --format '{{.ID}}')"
+t "info Name OSType" info --format '{{.Name}} {{.OSType}}'
+t "info DockerRootDir" info --format '{{.DockerRootDir}}'
+echo "  info json keys: $(d info --format '{{json .}}' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>&1)"
+t "system df Type Size Reclaimable" system df --format '{{.Type}}	{{.Size}}	{{.Reclaimable}}'
+t "system df -v json Volumes" system df -v --format '{{json .Volumes}}'
+t "builder prune --force" builder prune --force
+t "context inspect endpoint" context inspect --format '{{(index .Endpoints "docker").Host}}'
+
+echo; echo "== build (row 56) =="
+printf 'FROM docker.io/library/ubuntu@sha256:3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e\nCOPY --chmod=0755 Containerfile /tmp/cf\n' > "$W/ctx/Containerfile"
+t "build --iidfile --tag --label --build-arg" build --iidfile "$W/iid.txt" --no-cache --file "$W/ctx/Containerfile" --build-arg K=V --label io.sbarbase.owner=probe --tag sbr-probe-build:1 "$W/ctx"
+
+cleanup
+echo "leftover probe objects: containers=$(d ps -aq --filter label=io.sbarbase.owner=probe | wc -l) networks=$(d network ls --format '{{.Name}}' | grep -c "^$P-") volumes=$(d volume ls --format '{{.Name}}' | grep -c "^$P-")"
+echo "end of probes"

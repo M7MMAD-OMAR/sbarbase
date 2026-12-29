@@ -1,0 +1,121 @@
+== host ==
+kernel 7.3.11-300.fc45.x86_64 x86_64 | Fedora Linux 45 (Server Edition) | selinux=Enforcing
+cgroup.controllers: cpuset cpu io memory hugetlb pids rdma misc dmem
+hostname: pc2
+
+== podman ==
+podman version 6.2.1
+graphRoot=/home/<user>/.local/share/containers/storage runroot=/run/user/1000/containers driver=Error: template: info:1:73: executing "info" at <.Store.Driver>: can't evaluate field Driver in type *define.StoreInfo
+podman.socket: enabled=disabled active=inactive
+podman-restart.service: enabled=disabled active=inactive
+enabling the rootful API socket
+Created symlink '/etc/systemd/system/sockets.target.wants/podman.socket' → '/usr/lib/systemd/system/podman.socket'.
+ls: cannot access '/run/podman/podman.sock': Permission denied
+podman-docker shim: /usr/bin/docker
+compose providers: docker-compose=none podman-compose=/usr/bin/podman-compose
+podman compose version: [4m>>>> Executing external compose provider "/usr/bin/podman-compose". Please see podman-compose(1) for how to disable this message. <<<<  
+
+== API through the socket (raw JSON, the 19 fields the preflight reads) ==
+GET /v1.42/info -> HTTP 000,  bytes
+/dev/fd/3: line 34: /tmp/sbarbase-audit/podman-probe/info.json: No such file or directory
+not JSON: [Errno 2] No such file or directory: '/tmp/sbarbase-audit/podman-probe/info.json'
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; d=json.load(sys.stdin); print("API Version:", d.get("Version"), "ApiVersion:", d.get("ApiVersion"), "MinAPIVersion:", d.get("MinAPIVersion"), "Os/Arch:", d.get("Os"), d.get("Arch")); print("Components:", [(c.get("Name"), c.get("Version")) for c in d.get("Components", [])][:4])
+                       ~~~~~~~~~^^^^^^^^^^^
+  File "/usr/lib64/python3.15/json/__init__.py", line 306, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook,
+        array_hook=array_hook, **kw)
+  File "/usr/lib64/python3.15/json/__init__.py", line 371, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib64/python3.15/json/decoder.py", line 358, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib64/python3.15/json/decoder.py", line 376, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+== the real docker:29-cli against the Podman socket ==
+docker-cli version: Docker version 29.8.2, build 7fc2dff
+--- host process, 20-field format:
+exit=1
+     1	
+     2	
+     3	
+     4	
+     5	
+     6	
+     7	
+     8	
+     9	
+    10	
+    11	false
+    12	false
+    13	false
+    14	false
+    15	false
+    16	false
+    17	
+    18	
+    19	
+    20	SBARBASE-PREFLIGHT-V1
+permission denied while trying to connect to the docker API at unix:///run/podman/podman.sock
+--- host process, version:
+client=29.8.2 server=
+permission denied while trying to connect to the docker API at unix:///run/podman/podman.sock
+--- host process, compose:
+unknown flag: --short
+
+
+== the podman-docker shim with the same query ==
+exit=125
+     1	OS: linux/amd64
+     2	buildOrigin: Fedora Project
+     3	provider: qemu
+     4	version: 6.2.1
+     5	
+Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.
+Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: Get "http://d/v6.2.1/libpod/_ping": dial unix /run/podman/podman.sock: connect: pe--- shim, plain info (its own fields):
+security={false CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT true true /usr/share/containers/seccomp.json true} | selinux=Error: template: info:1:45: executing "info" at <.Host.SELinux>: can't evaluate field SELinux in type *define.HostInfo
+
+== SELinux: a container reading the socket ==
+mount without label option, run with []: Error: statfs /run/podman/podman.sock: permission denied
+mount without label option, run with [--security-opt label=disable]: Error: statfs /run/podman/podman.sock: permission denied
+mount with :Z: Error: statfs /run/podman/podman.sock: permission denied
+label of the socket now: ls:
+
+== storage root and its mount ==
+graph root: /home/<user>/.local/share/containers/storage
+/dev/mapper/fedora-root xfs rw,relatime,seclabel,inode64,logbufs=8,logbsize=32k,noquota
+
+== containers already running on this engine (names only) ==
+systemd-beszel-agent fuj-drupal-listings-qa_db_1 fuj-drupal-listings-qa_drupal_1 fuj-contact-layout-qa_db_1 fuj-contact-layout-qa_drupal_1 fds-guide-audit_db_1 supabase_db_tdabar-ci-disposable supabase_analytics_tdabar-ci-disposable supabase_vector_tdabar-ci-disposable supabase_kong_tdabar-ci-disposable supabase_auth_tdabar-ci-disposable supabase_inbucket_tdabar-ci-disposable supabase_realtime_tdabar-ci-disposable supabase_rest_tdabar-ci-disposable supabase_storage_tdabar-ci-disposable supabase_edge_runtime_tdabar-ci-disposable supabase_pg_meta_tdabar-ci-disposable supabase_studio_tdabar-ci-disposable 
+count: 18
+
+== images cached that the project pins ==
+docker.io/oven/bun:1.5.0
+public.ecr.aws/supabase/storage-api:v1.103.0
+public.ecr.aws/supabase/realtime:v2.181.0
+public.ecr.aws/supabase/postgres:17.12.0.006
+public.ecr.aws/supabase/gotrue:v2.199.0
+public.ecr.aws/supabase/postgres-meta:v1.1.0
+docker.io/oven/bun:<none>
+docker.io/library/docker:<none>
+public.ecr.aws/supabase/storage-api:v1.79.28
+public.ecr.aws/supabase/realtime:v2.140.3
+public.ecr.aws/supabase/postgres:17.11.0.002
+public.ecr.aws/supabase/studio:2026.09.28-sha-5e59b60
+public.ecr.aws/supabase/mailpit:v1.31.3
+public.ecr.aws/supabase/edge-runtime:v1.77.1
+public.ecr.aws/supabase/logflare:1.50.15
+public.ecr.aws/supabase/gotrue:v2.197.0
+public.ecr.aws/supabase/postgres-meta:v0.99.0
+public.ecr.aws/supabase/postgres:17.6.1.167
+public.ecr.aws/supabase/vector:0.58.0-alpine
+public.ecr.aws/supabase/postgrest:v16.4
+end of probes
