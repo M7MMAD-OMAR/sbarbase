@@ -51,7 +51,7 @@ Other info reads of the inventory:
 
 | Read | Podman measured | Consequence |
 |---|---|---|
-| `info --format '{{json .}}'` (about lab/docker_profile.py:232) | 59 top level keys through the CLI; the raw GET /v1.42/info carries 65 keys and misses `CPUCfsPeriod` and `CPUCfsQuota` of the 19 fields the raw probe read (`probe`, `probe2`) | json readers must not assume Docker's key set |
+| `info --format '{{json .}}'` (about lab/docker_profile.py:232) | 59 top level keys through the CLI (`verb`); the raw GET /v1.42/info carries 65 keys and misses `CPUCfsPeriod` and `CPUCfsQuota` of the 19 fields the raw probe read (`probe2`) | json readers must not assume Docker's key set |
 | `docker version` (unused by the code, inventory row 58) | client 29.8.2, server 6.2.1, api 1.44, min api 1.24, 4 components (`probe2`) | every version answer is the Podman version |
 | `info --format '{{.IndexServerAddress}}'` | empty string (`probe2`) | registry metadata reads stay empty |
 | the podman-docker shim on `info` | exits 125 with a Go template error on `.OSType`; `version --format {{.Server.Version}}` through the shim answers 6.2.1 (`probe`, `probe2`) | the preflight keeps the real CLI and already refuses the shim as `docker_cli_unsupported` (`preflight`) |
@@ -70,23 +70,23 @@ Verdicts: `same` is what the probes showed for the probed part of the row; `diff
 | 2 (lab/studio.py:293-299,275-277) | `create --pull=never` with limits, log-opt and health flags, then connect, then start | create and start pass; `Healthcheck` recorded as `{"Test":["CMD-SHELL","true"],"Interval":30000000000,"Timeout":10000000000,"Retries":3}`, `StartedAt` the `0001-01-01` sentinel (`verb` r2) | same | the follow-up `network connect` is row 41 | 3 |
 | 3 (lab/cluster_rebuild.py:360-364) | `run -d --pull never` (space form) with limits | started (`verb` r3) | same | both pull spellings work | 3 |
 | 4 (lab/hba_migration.py:194-197) | `run --rm --pull never --network none --entrypoint sh` volume probe | ran and printed (`verb` r4) | same | none | |
-| 5 (lab/import_project.py:93 and 3 more) | `run -d --pull=never` disposable fixtures | the shape ran four times on networks (`verb` r12a, r12b, r12c, r14) | same | none | |
+| 5 (lab/import_project.py:93 and 3 more) | `run -d --pull=never` disposable fixtures | the shape ran on networks (`verb` r12a, r12b, r12c) and once without a network flag (`verb` r14) | same | none | |
 | 6 (lab/target-hba-check.py:71) | `run -d --pull=never --restart=no --cidfile F` | cidfile written with the id (`verb` r6) | same | none | |
 | 7 (lab/run.py:78-84) | component lab `run -d` without a pull flag, network sbarbase-lab, limits | the generic run shape ran (`verb` r6, r12a); a run with no pull flag was not its own measurement | same | default pull policy untested; pins make it moot | 4 |
-| 8 (lab/backup.py:280-282) | `run --rm --pull=never -i --network none -v VOL:/data[:ro] --entrypoint sh` | the shape ran (`verb` r4, r9) | same | none | |
+| 8 (lab/backup.py:280-282) | `run --rm --pull=never -i --network none -v VOL:/data[:ro] --entrypoint sh` | ran as `run --rm --pull never --network none --entrypoint sh` with a read only volume (`verb` r4); `-i` and the read-write `-v` form were not probed (r9 mounts through `--mount type=volume`) | same | note the two unprobed parts | 4 |
 | 9 (deploy/verify/native_defaults_inspect.py:334-350) | `run -d --mount type=volume` twice, cap-add CHOWN/SETUID/SETGID/DAC_OVERRIDE/FOWNER, cap-drop ALL, tmpfs | ran; `Mounts` carries `Source:/var/lib/containers/storage/volumes/sbr-probe-vol/_data`, `Driver:local`, `Propagation:rprivate` (`verb` r9) | same | `CapAdd` read back `[]`; see section 4 | 3 |
 | 10 (deploy/verify/lifecycle_checks.py:108-122) | `create --init` with the socket bind `--mount` and `--user 0` | the create verb itself measured (`verb` r2); `--init`, the socket bind through create and `--user 0` were not probed | not measured | a create fixture on the verb probe should cover it | 1 |
 | 11 (deploy/verify/native_config_metadata_inspect.py:159 and 3 more) | verify fixture `create --pull=never` with optional limits, `--read-only`, `--user 10001:10001`, `--no-healthcheck` | create with pull, network none, limits and labels measured (`verb` r2); `--read-only` measured on run (`verb2` r1); `--no-healthcheck` and the create-time `--user` unprobed | same | note the two unprobed flags | 4 |
-| 12 (lab/distro-check.py:49,87) | `run -d --network NET` and `--network container:DB` | both ran; the container: form shared the netns, ip 10.97.0.3 (`verb` r12a, r12c) | same | none | |
-| 13 (lab/recovery-cleanup-check.py:26) | `run -d --pull=never` sleep fixture, network none, small limits | shape measured (`verb` r1 set, r3) | same | none | |
+| 12 (lab/distro-check.py:49,87) | `run -d --network NET` and `--network container:DB` | both ran; the container: form joined the first container's network namespace (r12a at 10.97.0.2, r12b at 10.97.0.3; the record shows no separate address for r12c) (`verb` r12a, r12b, r12c) | same | none | |
+| 13 (lab/recovery-cleanup-check.py:26) | `run -d --pull=never` sleep fixture, network none, small limits | shape measured (`verb` r3) | same | none | |
 | 14 (deploy/ci-docker.sh:82-85) | `create -p 127.0.0.1:9100:9000` offsite peers | `PortBindings` echo `{"9000/tcp":[{"HostIp":"127.0.0.1","HostPort":"19090"}]}` (`verb` r14); create itself `verb` r2 | same | none | |
-| 15 (lab/disposable-storage-backup-drill.py:108) | `run -d --pull=never` storage drill | shape measured (`verb` r1, r3) | same | none | |
+| 15 (lab/disposable-storage-backup-drill.py:108) | `run -d --pull=never` storage drill | shape measured (`verb` r3, r12a) | same | none | |
 
 ### compose (rows 16 to 18)
 
 | Inv | What the controller asks | Podman measured | Verdict | Consequence | Phase |
 |---|---|---|---|---|---|
-| 16 (deploy/compose.sh:76-102) | `compose --project-directory --project-name --env-file /dev/null -f compose.yaml {up --detach --build, build, pull, start, restart, ps, logs, down, exec}` | `compose config` rendered the file, exit 0, once through podman-compose 1.6.0 (`probe3`) and once through the real plugin v5.8.1 against the socket, including `init`, `cgroup: host`, `network_mode: host`, `restart: unless-stopped`, `stop_grace_period: 3m` and the `create_host_path: false` binds (`preflight`) | not measured | `up`, `build`, `pull`, `down` and `exec` end to end were never run; the plan's compose build probe owns it | 1 |
+| 16 (deploy/compose.sh:76-102) | `compose --project-directory --project-name --env-file /dev/null -f compose.yaml {up --detach --build, build, pull, start, restart, ps, logs, down, exec}` | `compose config` rendered the file, exit 0: once through podman-compose 1.6.0, a rendering that shows `init`, `cgroup: host`, `network_mode: host`, `restart: unless-stopped`, `stop_grace_period: 3m` and the `create_host_path: false` binds (`probe3`), and once through the real plugin v5.8.1 against the socket (`preflight`) | not measured | `up`, `build`, `pull`, `down` and `exec` end to end were never run; the plan's compose build probe owns it | 1 |
 | 17 (deploy/ci-docker.sh:20-31) | `compose ps, logs, exec` and `exec -T -e K=V` | nothing probed | not measured | the compose probe above | 1 |
 | 18 (deploy/host-preflight.sh:224-226) | `compose version --short`, floor 2.20 | the admission preflight's compose query passed with plugin v5.8.1 (`preflight`); in the first pass, before that plugin was installed, the compose found on the host answered `unknown flag: --short` (`probe`) | same | client-side tooling fact, not an engine fact; pin the plugin prerequisite | 2 |
 
@@ -141,7 +141,7 @@ Verdicts: `same` is what the probes showed for the probed part of the row; `diff
 | 53 (lab/durable_runtime.py:2131) | `update --pids-limit N DB` | pass; `pids.max` reads 64 after, `HostConfig.PidsLimit` echoes 64 (`verb2` r1) | same | the live idle-limit mechanism works | 3 |
 | 54 (lab/hba_migration.py:415 and 5 more) | `cp CONTAINER:SRC DEST`, `cp SRC CONTAINER:DEST` | both directions pass; the copied file reads back (`verb2` r1); the `SRC/.` directory form not probed | same | note the directory form | 4 |
 | 55 (lab/studio.py:214; lab/install_server.py:397) | `pull REFERENCE` when a pin is missing | the compat API pull was never probed; native `podman pull` of the same digest worked (`probe3`) | not measured | the verb probe should cover `docker pull` | 1 |
-| 56 (deploy/verify/run.sh:31 and 3 more) | `build --iidfile --no-cache --file --build-arg --label --tag CONTEXT` | pass; Buildah runs the steps and wrote the iidfile (`verb`) | same | section 7 for the Dockerfile forms | 3 |
+| 56 (deploy/verify/run.sh:31 and 3 more) | `build --iidfile --no-cache --file --build-arg --label --tag CONTEXT` | pass; Buildah ran the steps (`verb`); the iidfile itself is not in the record | same | section 7 for the Dockerfile forms | 3 |
 | 57 (lab/docker_profile.py:232 and 10 more) | `info --format` variants including `{{.ID}}` | Name OSType `pc2 linux` and DockerRootDir pass (`verb`); `{{.ID}}` differs per call; `{{json .}}` carries 59 keys (`verb`, section 2) | differs | assumption (a) | 3 |
 | 58 (inventory row 58: not used) | `docker version` (daemon) | unused by the controller; measured once as a probe fact, server 6.2.1 api 1.44 (`probe2`) | not measured | nothing to probe | |
 | 59 (lab/build_cache.py:23-24; lab/soak.py:79) | `system df --format Type/Size/Reclaimable`, `system df -v --format '{{json .Volumes}}'` | four rows including `Build Cache 0B 0B`; the Volumes json carries Name, Scope, Size, Mountpoint (`verb`, `verb2`) | same | the Build Cache row exists, at 0 on a fresh engine | 3 |
@@ -167,7 +167,7 @@ The fields of inventory section 2, with their measured Podman shape. Present-obj
 | `HostConfig.Memory`, `MemorySwap`, `NanoCpus`, `CpuShares`, `BlkioWeight`, `PidsLimit` | about lab/combined_admission.py:60 | all echo the create flags: `Memory=536870912`, `MemorySwap=805306368`, `NanoCpus=1500000000`, `CpuShares=512`, `PidsLimit=100`, `BlkioWeight=250` (`probe3`) |
 | `HostConfig.CgroupnsMode` | about lab/pressure_admission.py:88 | `private` by default and echoed (`probe3`); the `host` value of the controller's own spec unmeasured (the compose `cgroup: host` self admission never ran on Podman) |
 | `HostConfig.Runtime` | about lab/docker_profile.py:134 | `oci` always, also after `--runtime crun` and `--runtime runc` (`runtime`) |
-| `HostConfig.Privileged`, `SecurityOpt`, `NetworkMode`, `ReadonlyRootfs`, `RestartPolicy`, `PortBindings`, `Binds` | about lab/docker_profile.py:128-136 | `Privileged=false`, `SecurityOpt=[]` on a plain container, `NetworkMode`, `RestartPolicy {"Name":"no"}`, `PortBindings` echo, `ReadonlyRootfs` on the r1 set (`probe3`, `verb`) |
+| `HostConfig.Privileged`, `SecurityOpt`, `NetworkMode`, `ReadonlyRootfs`, `RestartPolicy`, `PortBindings`, `Binds` | about lab/docker_profile.py:128-136 | `Privileged=false`, `SecurityOpt=[]` on a plain container, `NetworkMode`, `RestartPolicy {"Name":"no"}`, `PortBindings` echo (`probe3`, `verb`); `--read-only` was accepted on create (`verb2` r1) but `ReadonlyRootfs` was never read back |
 | `HostConfig.CapAdd`, `CapDrop` | deploy/verify projections | `CapAdd` read `[]` on a container created with `--cap-add CHOWN --cap-add SETUID`; single measurement, re-check it (`verb` r9) |
 | `HostConfig.LogConfig` | inventory section 2 | `Type: journald` on a fresh rootful engine; Docker's default there is json-file (`verb`) |
 | `HostConfig.StopTimeout` | the r1 projection | absent: `map has no entry for key "StopTimeout"` although `--stop-timeout 30` was accepted on create (`verb2` r1) |
@@ -315,9 +315,9 @@ All in [docs/evidence/podman-compatibility-2026-12-29](../evidence/podman-compat
 - `runtime`: `podman-runtime-probe.out`, crun 1.31 package facts, `HostConfig.Runtime` reading `oci` under the default, `--runtime crun` and `--runtime runc`.
 - `units`: `podman-units.out`, the three systemd units verbatim, the 0700 `/run/podman`, the 0660 socket, the absent drop-in directories.
 - `preflight`: `podman-preflight-run.out`, the admission change's preflight and the Compose plugin v5.8.1 against the Podman socket.
-- `build-names`: `podman-build-short-names.out`, the unchanged Dockerfile failing under Buildah at a short-name `COPY --from` with the image absent from the store.
+- `build-names`: `podman-build-short-names.out`, the log tail of the first build attempt through the host's compose provider (`podman-build-start`), the unchanged Dockerfile failing under Buildah at a short-name `COPY --from` with the image absent from the store.
 - `build-warm`: `podman-build-warm-store-review.md`, the same file building once the store held the images (a review observation, not a probe script).
 - `build-forms`: `podman-build-forms.out`, the fully qualified, digest-only, stage alias and chmod build forms.
-- The probe scripts themselves are the files of the same names without extension, showing the exact argv of every row above.
+- Every output has its script in the same directory, showing the exact argv of the row: the probe files carry the output's name without extension, except that `podman-units.out` comes from `podman-units-probe` and `podman-build-short-names.out` from `podman-build-start`.
 - `docker-inventory.md`: the source inventory, rows 1 to 62, fields, assumptions (a) to (h) and the open questions.
 - The plan's phase 1: [the Podman engine plan](plans/2026-12-29-podman-engine-plan.md); the admission decision: [the host contract](HOST-PREFLIGHT.md).
