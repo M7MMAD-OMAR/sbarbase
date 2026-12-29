@@ -22,7 +22,8 @@ services:
     stop_grace_period: 3m
     working_dir: ${SBARBASE_ROOT:-${PWD}}
     environment:
-      SBARBASE_DOCKER_PROFILE: local-v1
+      # The engine profile is selected by deploy/compose.sh; direct Compose use keeps local-v1.
+      SBARBASE_DOCKER_PROFILE: ${SBARBASE_DOCKER_PROFILE:-local-v1}
       SBARBASE_CONTAINER: "1"
       SBARBASE_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
       SBARBASE_DOCKER_DATA_ROOT: ${SBARBASE_DOCKER_DATA_ROOT:-/var/lib/docker}

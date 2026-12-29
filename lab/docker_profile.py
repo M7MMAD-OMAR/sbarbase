@@ -1,4 +1,4 @@
-"""Read-only validation of the local Linux Docker installation profile."""
+"""Read-only validation of the local Linux Docker and Podman engine profiles."""
 from dataclasses import dataclass
 import ast
 import json
@@ -10,7 +10,10 @@ import subprocess
 
 DEFAULT_ROOT = '/var/lib/docker'
 DEFAULT_SOCKET = '/var/run/docker.sock'
+PODMAN_ROOT = '/var/lib/containers/storage'
+PODMAN_SOCKET = '/run/podman/podman.sock'
 CONTROLLER_ENDPOINT = 'unix:///var/run/docker.sock'
+PROFILES = ('local-v1', 'podman-v1')
 
 
 class ProfileError(RuntimeError):
@@ -27,6 +30,7 @@ class DockerProfile:
     socket: str
     container: bool
     project: str = ''
+    profile: str = 'local-v1'
 
 
 def normalized_path(value, reason='invalid_absolute_path'):
@@ -55,24 +59,27 @@ def configured(env=None):
 
 def from_environment(env=None):
     env = os.environ if env is None else env
-    if env.get('SBARBASE_DOCKER_PROFILE') not in (None, '', 'local-v1'):
+    selected = env.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    if selected not in PROFILES:
         raise ProfileError('unknown_docker_profile')
     if env.get('SBARBASE_CONTAINER') not in (None, '', '1'):
         raise ProfileError('invalid_container_marker')
     container = env.get('SBARBASE_CONTAINER') == '1'
-    if container and env.get('SBARBASE_DOCKER_PROFILE') != 'local-v1':
+    if container and env.get('SBARBASE_DOCKER_PROFILE') not in PROFILES:
         raise ProfileError('container_profile_required')
-    root = normalized_path(env.get('SBARBASE_DOCKER_DATA_ROOT') or DEFAULT_ROOT, 'invalid_docker_data_root')
-    socket = normalized_path(env.get('SBARBASE_DOCKER_SOCKET') or DEFAULT_SOCKET, 'invalid_docker_socket')
+    socket_default = PODMAN_SOCKET if selected == 'podman-v1' else DEFAULT_SOCKET
+    root_default = PODMAN_ROOT if selected == 'podman-v1' else DEFAULT_ROOT
+    root = normalized_path(env.get('SBARBASE_DOCKER_DATA_ROOT') or root_default, 'invalid_docker_data_root')
+    socket = normalized_path(env.get('SBARBASE_DOCKER_SOCKET') or socket_default, 'invalid_docker_socket')
     if container:
         endpoint = validate_endpoint(env.get('DOCKER_HOST', ''), env)
         if endpoint != CONTROLLER_ENDPOINT:
             raise ProfileError('controller_endpoint_mismatch')
     else:
-        endpoint = validate_endpoint(env.get('DOCKER_HOST') or 'unix://' + DEFAULT_SOCKET, env)
+        endpoint = validate_endpoint(env.get('DOCKER_HOST') or 'unix://' + socket_default, env)
         if endpoint != 'unix://' + socket:
             raise ProfileError('host_endpoint_mismatch')
-    return DockerProfile(root, socket, container, env.get('SBARBASE_COMPOSE_PROJECT', ''))
+    return DockerProfile(root, socket, container, env.get('SBARBASE_COMPOSE_PROJECT', ''), selected)
 
 
 def validate_daemon(profile, info):
@@ -123,16 +130,27 @@ def controller_mounts(profile, info, expected_id):
             raise ProfileError('controller_mount_access_mismatch')
 
 
-def controller_security(info):
+def controller_security(info, profile_name=None):
     """Refuse a controller started with an alternative security configuration."""
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
     host = info.get('HostConfig')
     if not isinstance(host, dict) or type(host.get('Privileged')) is not bool:
         raise ProfileError('controller_security_inspection_invalid')
-    if (host['Privileged'] or host.get('SecurityOpt') not in (None, [])
-            or host.get('CapAdd') not in (None, []) or host.get('CapDrop') not in (None, [])
-            or host.get('Runtime') != 'runc' or host.get('UsernsMode') not in (None, '')
-            or host.get('NetworkMode') != 'host' or host.get('CgroupnsMode') != 'host'
+    if profile_name == 'podman-v1':
+        # The label=disable option is what lets the controller reach the Podman
+        # socket on SELinux hosts; compose.podman.yaml pins it.
+        apparmor = info.get('AppArmorProfile')
+        if (host.get('SecurityOpt') != ['label=disable'] or host.get('Runtime') not in ('crun', 'runc')
+                or not (apparmor in ('', 'docker-default')
+                        or isinstance(apparmor, str) and apparmor.startswith('containers-default-'))):
+            raise ProfileError('controller_security_profile_unvalidated')
+    elif (host.get('SecurityOpt') not in (None, []) or host.get('Runtime') != 'runc'
             or info.get('AppArmorProfile') not in ('', 'docker-default')):
+        raise ProfileError('controller_security_profile_unvalidated')
+    if (host['Privileged'] or host.get('CapAdd') not in (None, []) or host.get('CapDrop') not in (None, [])
+            or host.get('UsernsMode') not in (None, '') or host.get('NetworkMode') != 'host'
+            or host.get('CgroupnsMode') != 'host'):
         raise ProfileError('controller_security_profile_unvalidated')
 
 
@@ -147,14 +165,18 @@ def controller_checkout(info, checkout):
         raise ProfileError('controller_checkout_mismatch')
 
 
-def controller_id(cgroup_text=None):
+def controller_id(cgroup_text=None, profile_name=None):
     text = Path('/proc/self/cgroup').read_text() if cgroup_text is None else cgroup_text
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    # Rootful Podman runs the controller as libpod-<id>.scope under /machine.slice.
+    prefixes = 'docker/|docker-|libpod-' if profile_name == 'podman-v1' else 'docker/|docker-'
     identities = set()
     for line in text.splitlines():
         parts = line.split(':', 2)
         if len(parts) != 3:
             raise ProfileError('controller_cgroup_invalid')
-        identities.update(re.findall(r'(?=(?:^|/)(?:docker/|docker-)([a-f0-9]{64})(?:\.scope)?(?:/|$))', parts[2]))
+        identities.update(re.findall('(?=(?:^|/)(?:' + prefixes + r')([a-f0-9]{64})(?:\.scope)?(?:/|$))', parts[2]))
     if len(identities) != 1:
         raise ProfileError('controller_identity_ambiguous')
     return identities.pop()
@@ -189,7 +211,7 @@ def capability_script():
 
 def validate_capabilities(profile):
     """The host launcher and runtime use the same read-only capability checks."""
-    environment = dict(os.environ, SBARBASE_DOCKER_PROFILE='local-v1',
+    environment = dict(os.environ, SBARBASE_DOCKER_PROFILE=profile.profile,
                        SBARBASE_DOCKER_DATA_ROOT=profile.data_root,
                        SBARBASE_DOCKER_SOCKET=profile.socket,
                        SBARBASE_CONTAINER='1' if profile.container else '',
@@ -206,7 +228,7 @@ def validate_capabilities(profile):
         if not match:
             raise ProfileError('host_capability_probe_invalid')
         raise ProfileError(match.group(1), diagnostic)
-    if result.stdout.strip() != 'local-v1 preflight passed; supported-profile acceptance unproven; production unproven':
+    if result.stdout.strip() != profile.profile + ' preflight passed; supported-profile acceptance unproven; production unproven':
         raise ProfileError('host_capability_probe_invalid')
 
 
@@ -231,12 +253,12 @@ def validated_identity(profile=None):
     validate_capabilities(profile)
     daemon_id = validate_daemon(profile, docker_json('info', '--format', '{{json .}}'))
     if profile.container:
-        identity = controller_id()
+        identity = controller_id(profile_name=profile.profile)
         records = docker_json('inspect', identity)
         if not isinstance(records, list) or len(records) != 1:
             raise ProfileError('controller_identity_ambiguous')
         controller_mounts(profile, records[0], identity)
-        controller_security(records[0])
+        controller_security(records[0], profile.profile)
         controller_checkout(records[0], os.environ.get('SBARBASE_ROOT') or str(Path.cwd()))
     if not Path(profile.data_root).is_dir():
         raise ProfileError('docker_data_root_unavailable')
@@ -252,22 +274,28 @@ def runtime_profile(profile, checkout):
 
     This marker declares compatibility; it cannot prove the runtime obeys the
     profile. The built image validator still verifies the actual daemon mounts.
+    Under podman-v1 the checkout must declare PODMAN_PROFILE_VERSION; the older
+    DOCKER_PROFILE_VERSION marker stays for the validator baked into the image.
     """
     target = Path(checkout) / 'lab' / 'resource_policy.py'
     try:
         tree = ast.parse(target.read_text(), filename=str(target))
     except (OSError, UnicodeError, SyntaxError, ValueError) as error:
         raise ProfileError('unsupported_runtime_profile') from error
-    if profile.data_root == DEFAULT_ROOT:
+    if profile.profile == 'podman-v1':
+        marker, expected = 'PODMAN_PROFILE_VERSION', 'podman-v1'
+    elif profile.data_root == DEFAULT_ROOT:
         return
+    else:
+        marker, expected = 'DOCKER_PROFILE_VERSION', 'local-v1'
     declarations = [statement for statement in tree.body if isinstance(statement, ast.Assign)
                     and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name)
-                    and statement.targets[0].id == 'DOCKER_PROFILE_VERSION']
+                    and statement.targets[0].id == marker]
     stores = [node for node in ast.walk(tree) if isinstance(node, ast.Name)
-              and node.id == 'DOCKER_PROFILE_VERSION' and isinstance(node.ctx, (ast.Store, ast.Del))]
+              and node.id == marker and isinstance(node.ctx, (ast.Store, ast.Del))]
     if (len(declarations) != 1 or len(stores) != 1
             or not isinstance(declarations[0].value, ast.Constant)
-            or declarations[0].value.value != 'local-v1'):
+            or declarations[0].value.value != expected):
         raise ProfileError('unsupported_runtime_profile')
 
 

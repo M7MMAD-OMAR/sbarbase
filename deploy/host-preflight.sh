@@ -1,5 +1,6 @@
 #!/bin/sh
-# Read-only local-v1 capability admission. Never create missing host paths.
+# Read-only capability admission for the local-v1 and podman-v1 engine profiles.
+# Never create missing host paths.
 set -eu
 set -f
 LC_ALL=C
@@ -55,18 +56,22 @@ canonical() {
     [ "$resolved" != / ] || refuse invalid_absolute_path 'A configured path resolves to the filesystem root' 'Declare a dedicated existing directory or socket'
     printf '%s\n' "$resolved"
 }
-case "${SBARBASE_DOCKER_PROFILE-local-v1}" in ''|local-v1) ;; *) refuse unknown_docker_profile 'Only local-v1 has a candidate contract' 'Select local-v1 or obtain evidence for another profile' ;; esac
+case "${SBARBASE_DOCKER_PROFILE-local-v1}" in ''|local-v1) profile=local-v1 ;; podman-v1) profile=podman-v1 ;; *) refuse unknown_docker_profile 'Only local-v1 has a candidate contract' 'Select local-v1 or obtain evidence for another profile' ;; esac
 case "${SBARBASE_CONTAINER-}" in ''|1) ;; *) refuse invalid_container_marker 'The controller marker is invalid' 'Use the declared host or controller environment' ;; esac
 for value in "${DOCKER_CONTEXT-}" "${DOCKER_TLS-}" "${DOCKER_TLS_VERIFY-}" "${DOCKER_CERT_PATH-}" "${DOCKER_API_VERSION-}"; do
     [ -z "$value" ] || refuse docker_endpoint_override 'Docker context, TLS or API overrides conflict with local admission' 'Unset overrides and explicitly select the declared local socket'
 done
-root=$(canonical "${SBARBASE_DOCKER_DATA_ROOT-/var/lib/docker}")
+case "$profile" in
+    podman-v1) default_root=/var/lib/containers/storage; default_socket=/run/podman/podman.sock ;;
+    *) default_root=/var/lib/docker; default_socket=/var/run/docker.sock ;;
+esac
+root=$(canonical "${SBARBASE_DOCKER_DATA_ROOT-$default_root}")
 [ -d "$root" ] || refuse docker_data_root_unavailable 'Docker data root is not an existing directory' 'Declare the existing daemon data root'
 if [ "$mode" = runtime ] && [ "${SBARBASE_CONTAINER-}" = 1 ]; then
     socket=/var/run/docker.sock
     endpoint=unix:///var/run/docker.sock
 else
-    socket=$(canonical "${SBARBASE_DOCKER_SOCKET-/var/run/docker.sock}")
+    socket=$(canonical "${SBARBASE_DOCKER_SOCKET-$default_socket}")
     endpoint=unix://$socket
 fi
 socket_type=$(stat -L -c %F -- "$socket" 2>/dev/null) || refuse docker_socket_unavailable 'The Docker socket is unavailable' 'Select an existing local Docker Unix socket'
@@ -77,7 +82,8 @@ if [ -n "${DOCKER_HOST-}" ]; then
     [ "$requested" = "$selected" ] || refuse host_endpoint_mismatch 'DOCKER_HOST selects a different socket' 'Unset DOCKER_HOST or match the declared socket'
 fi
 [ "$(uname -s)" = Linux ] || refuse linux_host_required 'This host is not Linux' 'Use a Linux host within the candidate scope'
-[ "$(uname -m)" = x86_64 ] || refuse architecture_unvalidated 'This architecture has no candidate acceptance evidence' 'Use Linux x86_64 or verify a separate experimental profile'
+host_arch=$(uname -m)
+[ "$host_arch" = x86_64 ] || { [ "$host_arch" = amd64 ] && [ "$profile" = podman-v1 ]; } || refuse architecture_unvalidated 'This architecture has no candidate acceptance evidence' 'Use Linux x86_64 or verify a separate experimental profile'
 if [ "$mode" = host ]; then
     for value in "${COMPOSE_FILE-}" "${COMPOSE_PROFILES-}" "${COMPOSE_ENV_FILES-}" "${COMPOSE_DISABLE_ENV_FILE-}"; do
         [ -z "$value" ] || refuse compose_override 'Compose input overrides conflict with the pinned deployment' 'Unset Compose file, profile and env file overrides'
@@ -114,6 +120,12 @@ if [ "$mode" = host ]; then
     done
 fi
 probe() { env -i PATH="$PATH" LC_ALL=C timeout 15 docker --host "$endpoint" "$@"; }
+# Under podman-v1 the probe must be the real Docker CLI: the podman-docker shim
+# answers "podman version", the Docker CLI answers "Docker version N.N.N, build ...".
+if [ "$profile" = podman-v1 ]; then
+    cli=$(probe --version 2>/dev/null) || cli=
+    printf '%s\n' "$cli" | awk '/^Docker version [0-9]+\.[0-9]+\.[0-9]+/ {good=1} END {exit !(good && NR==1)}' || refuse docker_cli_unsupported 'The docker command on PATH is missing or it is the podman-docker shim' 'Install the real Docker CLI (it reports Docker version, not podman version) and make it the docker command the preflight runs'
+fi
 # Fixed projection avoids a host JSON-parser dependency. A sentinel detects truncation.
 format='{{.OSType}}{{println}}{{.Architecture}}{{println}}{{.OperatingSystem}}{{println}}{{.Name}}{{println}}{{.ID}}{{println}}{{.DockerRootDir}}{{println}}{{.CgroupVersion}}{{println}}{{.CgroupDriver}}{{println}}{{.Driver}}{{println}}{{range .SecurityOptions}}{{printf "%s|" .}}{{end}}{{println}}{{.MemoryLimit}}{{println}}{{.SwapLimit}}{{println}}{{.CPUCfsPeriod}}{{println}}{{.CPUCfsQuota}}{{println}}{{.CPUShares}}{{println}}{{.PidsLimit}}{{println}}{{range .DriverStatus}}{{index . 0}}={{index . 1}}{{printf "|"}}{{end}}{{println}}{{.ServerVersion}}{{println}}{{.DefaultRuntime}}{{println}}SBARBASE-PREFLIGHT-V1'
 info=$(probe info --format "$format" 2>/dev/null) || refuse docker_probe_unavailable 'The daemon capability query failed or timed out' 'Check access to the declared running daemon and retry'
@@ -130,7 +142,8 @@ daemon_id=$(field 5)
 [ -n "$daemon_id" ] || refuse daemon_identity_missing 'The daemon identity is unavailable' 'Repair daemon diagnostics before admission'
 printf '%s\n' "$daemon_id" | awk '/^[a-zA-Z0-9][a-zA-Z0-9:_-]*$/ {good=1} END {exit !(good && NR==1)}' || refuse daemon_identity_invalid 'The daemon identity is not a meaningful safe token' 'Repair daemon identity diagnostics before admission'
 [ "$(field 1)" = linux ] || refuse linux_daemon_required 'The selected daemon does not run Linux' 'Use the local Linux Docker Engine'
-[ "$(field 2)" = x86_64 ] || refuse daemon_architecture_unvalidated 'The daemon architecture is outside the candidate scope' 'Use a Linux x86_64 Docker Engine'
+daemon_arch=$(field 2)
+[ "$daemon_arch" = x86_64 ] || { [ "$daemon_arch" = amd64 ] && [ "$profile" = podman-v1 ]; } || refuse daemon_architecture_unvalidated 'The daemon architecture is outside the candidate scope' 'Use a Linux x86_64 Docker Engine'
 operating_system=$(field 3)
 printf '%s\n' "$operating_system" | awk 'NF>0 && $0 !~ /<no value>|<nil>|^null$/ {good=1} END {exit !(good && NR==1)}' || refuse daemon_info_invalid 'The daemon OS observation is missing or a placeholder' 'Repair daemon OS diagnostics before admission'
 case "$operating_system" in *Desktop*|*desktop*) refuse docker_desktop_unvalidated 'Desktop is outside the candidate scope' 'Use a rootful Linux Docker Engine' ;; esac
@@ -142,22 +155,42 @@ daemon_root=$(canonical "$(field 6)")
 [ "$(field 7)" = 2 ] || refuse cgroup_v2_required 'The daemon does not expose cgroup v2' 'Use a host with cgroup v2 and the required controllers'
 case "$(field 8)" in systemd|cgroupfs) ;; *) refuse cgroup_driver_unvalidated 'The daemon cgroup driver is unknown' 'Use a documented cgroup v2 driver' ;; esac
 driver=$(field 9)
-case "$driver" in overlay2|overlayfs|btrfs|zfs|vfs) ;; ''|*' '*|*'<'*|*'>'*|*[!a-zA-Z0-9_-]*) refuse daemon_info_invalid 'The daemon storage driver field is malformed' 'Repair Docker capability diagnostics';; *) refuse admission_unproven 'This storage driver has no capability evidence for admission' 'Provide the driver capability evidence and an owned acceptance fixture';; esac
+case "$driver" in
+    overlay2|overlayfs|btrfs|zfs|vfs) ;;
+    overlay) [ "$profile" = podman-v1 ] || refuse admission_unproven 'This storage driver has no capability evidence for admission' 'Provide the driver capability evidence and an owned acceptance fixture';;
+    ''|*' '*|*'<'*|*'>'*|*[!a-zA-Z0-9_-]*) refuse daemon_info_invalid 'The daemon storage driver field is malformed' 'Repair Docker capability diagnostics';;
+    *) refuse admission_unproven 'This storage driver has no capability evidence for admission' 'Provide the driver capability evidence and an owned acceptance fixture';;
+esac
 security=$(field 10)
 case "$security" in *'|') ;; *) refuse daemon_security_options_invalid 'The security capability record is malformed' 'Repair Docker capability diagnostics' ;; esac
 seen_app=0; seen_sec=0; seen_cg=0
 oldifs=$IFS; IFS='|'; set -- $security; IFS=$oldifs
-for option do
-    case "$option" in name=apparmor|name=apparmor,profile=default) [ "$seen_app" = 0 ] || refuse daemon_security_options_invalid 'Duplicate AppArmor security option' 'Repair daemon diagnostics'; seen_app=1;;
-        name=seccomp,profile=builtin) [ "$seen_sec" = 0 ] || refuse daemon_security_options_invalid 'Duplicate seccomp security option' 'Repair daemon diagnostics'; seen_sec=1;;
-        name=cgroupns) [ "$seen_cg" = 0 ] || refuse daemon_security_options_invalid 'Duplicate cgroup namespace security option' 'Repair daemon diagnostics'; seen_cg=1;;
-        *) refuse security_profile_unvalidated 'A daemon security option differs from the candidate contract' 'Use rootful Docker with builtin seccomp and cgroup namespaces; other profiles need separate evidence';;
-    esac
-done
-[ "$seen_sec:$seen_cg" = 1:1 ] || refuse security_profile_unvalidated 'Required builtin seccomp or cgroup namespace support is absent' 'Enable the declared Docker security profile before retrying'
+case "$profile" in
+    podman-v1)
+        for option do
+            case "$option" in
+                name=seccomp,profile=default|name=seccomp,profile=builtin) [ "$seen_sec" = 0 ] || refuse daemon_security_options_invalid 'Duplicate seccomp security option' 'Repair daemon diagnostics'; seen_sec=1;;
+                name=selinux) ;;
+                *rootless*) refuse rootless_daemon_unvalidated 'Rootless Podman is outside the podman-v1 contract' 'Use the rootful Podman socket; rootless needs its own measured profile';;
+                *) refuse security_profile_unvalidated 'A daemon security option differs from the podman-v1 candidate contract' 'Use rootful Podman with default or builtin seccomp; SELinux is admitted and every other option needs its own evidence';;
+            esac
+        done
+        [ "$seen_sec" = 1 ] || refuse security_profile_unvalidated 'Required seccomp support is absent' 'Enable seccomp with the default or builtin profile on the Podman engine';;
+    *)
+        for option do
+            case "$option" in name=apparmor|name=apparmor,profile=default) [ "$seen_app" = 0 ] || refuse daemon_security_options_invalid 'Duplicate AppArmor security option' 'Repair daemon diagnostics'; seen_app=1;;
+                name=seccomp,profile=builtin) [ "$seen_sec" = 0 ] || refuse daemon_security_options_invalid 'Duplicate seccomp security option' 'Repair daemon diagnostics'; seen_sec=1;;
+                name=cgroupns) [ "$seen_cg" = 0 ] || refuse daemon_security_options_invalid 'Duplicate cgroup namespace security option' 'Repair daemon diagnostics'; seen_cg=1;;
+                *) refuse security_profile_unvalidated 'A daemon security option differs from the candidate contract' 'Use rootful Docker with builtin seccomp and cgroup namespaces; other profiles need separate evidence';;
+            esac
+        done
+        [ "$seen_sec:$seen_cg" = 1:1 ] || refuse security_profile_unvalidated 'Required builtin seccomp or cgroup namespace support is absent' 'Enable the declared Docker security profile before retrying';;
+esac
 index=11
 for feature in memory_limit swap_limit cpu_cfs_period cpu_cfs_quota cpu_shares pids_limit; do
-    case "$(field "$index")" in true) ;; false) refuse resource_feature_unavailable "Docker resource feature $feature is disabled" 'Enable CPU, memory, swap and pids limits' ;; *) refuse daemon_info_invalid 'A daemon resource feature is not a boolean' 'Repair Docker capability diagnostics' ;; esac
+    # Podman enforces swap, CFS and shares limits through the container cgroup while
+    # reporting the Info booleans false: under podman-v1 their false is accepted.
+    case "$(field "$index")" in true) ;; false) [ "$profile" = podman-v1 ] && [ "$feature" != memory_limit ] && [ "$feature" != pids_limit ] || refuse resource_feature_unavailable "Docker resource feature $feature is disabled" 'Enable CPU, memory, swap and pids limits' ;; *) refuse daemon_info_invalid 'A daemon resource feature is not a boolean' 'Repair Docker capability diagnostics' ;; esac
     index=$((index + 1))
 done
 controllers=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null) || refuse cgroup_controllers_unavailable 'The cgroup controller list is unreadable' 'Expose the host cgroup v2 hierarchy'
@@ -179,7 +212,7 @@ else
 fi
 case "$filesystem" in
     ext4|btrfs) ;;
-    xfs) if [ "$driver" = overlay2 ]; then
+    xfs) if [ "$driver" = overlay2 ] || { [ "$driver" = overlay ] && [ "$profile" = podman-v1 ]; }; then
         case "$(field 17)" in *'Supports d_type=false|'*) refuse xfs_dtype_unavailable 'XFS directory entry type support is disabled' 'Use XFS ftype=1 for overlay2';; *'Supports d_type=true|'*) ;; *) refuse xfs_dtype_unproven 'XFS directory entry type support is not proven' 'Supply Docker evidence for XFS ftype=1 before using overlay2';; esac
     fi;;
     tmpfs|ramfs|overlay|overlayfs|nfs|nfs4|cifs|smb3|9p|virtiofs|fuse.sshfs|ceph|glusterfs) refuse filesystem_capability_unavailable 'The data root is transient, layered, remote or shared rather than a local durable mount' 'Use an existing local durable block backed filesystem';;
@@ -203,7 +236,7 @@ if [ -z "$device" ]; then
     numbers=$(findmnt -rno MAJ:MIN --target "$root" 2>/dev/null) || refuse io_device_unavailable 'The data root block device query failed' 'Use a local block backed data root'
     if ! printf '%s\n' "$numbers" | awk '/^[1-9][0-9]*:[0-9]+$/ {good=1} END {exit !(good && NR==1)}'; then
         if printf '%s\n' "$numbers" | awk '/^[0-9]+:[0-9]+$/ && length($0)<=21 {good=1} END {exit !(good && NR==1)}'; then
-            printf '%s\n' "local-v1 mount block-device numbers: $numbers" >&2
+            printf '%s\n' "$profile mount block-device numbers: $numbers" >&2
         fi
         refuse io_device_unavailable 'The data root has no unambiguous block device' 'Expose the source block device or valid mount device numbers'
     fi
@@ -217,11 +250,19 @@ block_name=${device##*/}
 whole=$(readlink -e -- "/sys/class/block/$block_name") || refuse io_device_unavailable 'The whole block device cannot be resolved by the runtime' 'Expose the matching host whole disk sysfs entry'
 [ "$whole" = "$device" ] && [ "$(stat -L -c %F -- "$whole" 2>/dev/null)" = directory ] || refuse io_device_unavailable 'The whole block device sysfs identity is ambiguous' 'Use a data root with a resolvable whole block device'
 runtime=$(field 19)
-case "$runtime" in runc) ;; ''|*[!a-zA-Z0-9_.-]*) refuse daemon_info_invalid 'The default OCI runtime field is missing or malformed' 'Repair Docker capability diagnostics';; *) refuse admission_unproven 'The default OCI runtime differs from runc' 'Verify the alternative runtime profile independently before admission';; esac
+case "$runtime" in
+    runc) ;;
+    crun) [ "$profile" = podman-v1 ] || refuse admission_unproven 'The default OCI runtime differs from runc' 'Verify the alternative runtime profile independently before admission';;
+    ''|*[!a-zA-Z0-9_.-]*) refuse daemon_info_invalid 'The default OCI runtime field is missing or malformed' 'Repair Docker capability diagnostics';;
+    *) refuse admission_unproven 'The default OCI runtime differs from runc' 'Verify the alternative runtime profile independently before admission';;
+esac
 version=$(field 18)
-printf '%s\n' "$version" | awk -F. '/^[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9._-]+)?$/ {if ($1>=25) good=1} END {exit !(good && NR==1)}' || refuse daemon_version_unvalidated 'Docker Engine version is missing, malformed or older than 25' 'Use the documented modern Engine prerequisite; newer versions still require acceptance evidence'
+case "$profile" in
+    podman-v1) printf '%s\n' "$version" | awk -F. '/^[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9._-]+)?$/ {if ($1>=5) good=1} END {exit !(good && NR==1)}' || refuse daemon_version_unvalidated 'Podman version is missing, malformed or older than 5' 'Use Podman 5.0 or newer exposing the Docker API socket' ;;
+    *) printf '%s\n' "$version" | awk -F. '/^[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9._-]+)?$/ {if ($1>=25) good=1} END {exit !(good && NR==1)}' || refuse daemon_version_unvalidated 'Docker Engine version is missing, malformed or older than 25' 'Use the documented modern Engine prerequisite; newer versions still require acceptance evidence' ;;
+esac
 if [ "$mode" = host ]; then
     compose=$(probe compose version --short 2>/dev/null) || refuse compose_probe_unavailable 'Docker Compose is unavailable or its version query failed' 'Install the Docker Compose plugin'
     printf '%s\n' "$compose" | awk -F. '/^v?[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9._-]+)?$/ {sub(/^v/,"",$1); if ($1>2 || ($1==2 && $2>=20)) good=1} END {exit !(good && NR==1)}' || refuse compose_version_unvalidated 'Compose version is malformed or older than the declared 2.20 prerequisite' 'Use the documented Compose v2 plugin'
 fi
-printf '%s\n' 'local-v1 preflight passed; supported-profile acceptance unproven; production unproven'
+printf '%s\n' "$profile preflight passed; supported-profile acceptance unproven; production unproven"
