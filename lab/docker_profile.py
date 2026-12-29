@@ -129,6 +129,31 @@ def engine_identity(info, profile_name=None):
     return 'podman:' + version + ':' + root
 
 
+def record_env(record, profile_name=None):
+    """A container record's environment as this controller configured it.
+
+    Under podman-v1 the compat API injects exactly one entry into Config.Env of
+    every container, `container=podman` (measured 2026-12-29, section 4 of the
+    compatibility table); it belongs to the engine, never to the launch
+    configuration, so comparisons ignore exactly that entry and nothing else. A
+    differently valued `container` entry stays and fails the comparison, which is
+    the strict side. local-v1 records carry no such entry: the dict is exactly
+    what the record says.
+    """
+    if not isinstance(record, dict):
+        raise ProfileError('controller_inspection_invalid')
+    config = record.get('Config')
+    entries = config.get('Env') or [] if isinstance(config, dict) else None
+    if not isinstance(entries, list):
+        raise ProfileError('controller_inspection_invalid')
+    configured = dict(entry.split('=', 1) for entry in entries if '=' in entry)
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    if profile_name == 'podman-v1' and configured.get('container') == 'podman':
+        del configured['container']
+    return configured
+
+
 def controller_mounts(profile, info, expected_id):
     if not isinstance(info, dict):
         raise ProfileError('controller_inspection_invalid')

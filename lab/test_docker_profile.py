@@ -335,3 +335,32 @@ class EngineIdentityTests(unittest.TestCase):
                 with self.subTest(info=info), self.assertRaises(profile.ProfileError):
                     profile.engine_identity(info)
 
+
+class RecordEnvTests(unittest.TestCase):
+    """The record environment comparison ignores exactly Podman's injected entry."""
+
+    def record(self, *extra):
+        return {'Config': {'Env': ['JWT_SECRET=one', 'IMAGE_DEFAULT=two', *extra]}}
+
+    def test_podman_injected_entry_is_ignored_and_nothing_else(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.record_env(self.record('container=podman')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two'})
+            self.assertEqual(profile.record_env(self.record('container=podman', 'OTHER=three')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'OTHER': 'three'})
+
+    def test_a_differently_valued_container_entry_stays_and_is_compared(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.record_env(self.record('container=other')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'container': 'other'})
+
+    def test_local_v1_record_is_taken_exactly_as_it_says(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(profile.record_env(self.record('container=podman')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'container': 'podman'})
+
+    def test_malformed_records_refuse(self):
+        for record in (None, 'record', {'Config': None}, {'Config': {'Env': 'JWT_SECRET=one'}}):
+            with self.subTest(record=record), self.assertRaises(profile.ProfileError):
+                profile.record_env(record)
+

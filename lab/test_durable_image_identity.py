@@ -49,6 +49,14 @@ class DurableIdentityTests(IsolatedHostCase):
         self.assertEqual(self.calls[0], (('image', 'inspect', REF), {'check': False}))
         self.assertEqual(self.calls[-1][0], ('start', 'owned-container'))
 
+    def test_podman_injected_environment_entry_does_not_drift_a_retained_container(self):
+        # Measured 2026-12-29: podman injects container=podman into Config.Env of
+        # every container; the comparison ignores exactly that entry.
+        self.actual['Config']['Env'] = ['A=1', 'container=podman']
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(self.launch(), ('owned-container', False))
+        self.assertEqual(self.calls[-1][0], ('start', 'owned-container'))
+
     def test_creation_uses_exact_repository_and_forbids_pull(self):
         self.actual = None
         self.assertEqual(self.launch(), ('created-container', True))
