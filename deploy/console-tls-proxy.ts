@@ -89,26 +89,27 @@ function parseArguments(argv: string[]): Options {
   const values: Record<string, string> = {};
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index];
-    if (!name.startsWith('--')) throw new Error('Unexpected argument: ' + name);
+    if (!name || !name.startsWith('--')) throw new Error('Unexpected argument: ' + name);
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) throw new Error('Missing value for ' + name);
     values[name.slice(2)] = value;
     index += 1;
   }
-  for (const required of ['cert', 'key', 'public-host']) {
-    if (!values[required]) throw new Error('--' + required + ' is required');
-  }
+  const cert = values.cert, key = values.key, publicHost = values['public-host'];
+  if (!cert) throw new Error('--cert is required');
+  if (!key) throw new Error('--key is required');
+  if (!publicHost) throw new Error('--public-host is required');
   if (values['retry-window'] === '') throw new Error('--retry-window is empty; give a number of ms or leave the flag out');
-  if (!VALID_HOST.test(values['public-host'])) {
-    throw new Error('--public-host must be a bare host name with an optional port: ' + values['public-host']);
+  if (!VALID_HOST.test(publicHost)) {
+    throw new Error('--public-host must be a bare host name with an optional port: ' + publicHost);
   }
   return {
-    cert: values.cert,
-    key: values.key,
+    cert,
+    key,
     httpsPort: Number(values['https-port'] ?? 8443),
     httpPort: Number(values['http-port'] ?? 8080),
     upstream: values.upstream ?? '',
-    publicHost: values['public-host'],
+    publicHost,
     maxBody: Number(values['max-body'] ?? MAX_BODY_DEFAULT),
     // An empty flag is refused below; an empty environment variable means unset.
     retryWindow: wholeNumber(values['retry-window'] ?? (process.env.SBARBASE_PROXY_RETRY_MS || String(RETRY_WINDOW_DEFAULT))),
@@ -223,9 +224,44 @@ function pause(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-// Bun's fetch reports a refused connect with this code (1.3.14, measured); nothing was sent then.
-// A reset, even one before any response, may follow a delivered request and is never retried.
-const refused = (error: unknown) => (error as {code?: string} | null)?.code === 'ConnectionRefused';
+// Bun reports a refused connect with a `code` on the thrown error: ConnectionRefused on 1.3.14,
+// ECONNREFUSED on 1.4.5 and 1.5.0 (all measured 2026-12-28). Nothing was sent then. A reset, even
+// one before any response, may follow a delivered request and is never retried.
+export const refused = (error: unknown) => {
+  const code = (error as {code?: string} | null)?.code;
+  return code === 'ConnectionRefused' || code === 'ECONNREFUSED';
+};
+
+async function resolveUpstream(declared: string): Promise<string> {
+  if (declared) return declared.replace(/\/$/, '');
+  const state = Bun.file('.lab/upstream/server.json');
+  if (!(await state.exists())) throw new Error('No upstream given and .lab/upstream/server.json is absent');
+  const value = await state.json();
+  if (typeof value.url !== 'string') throw new Error('server.json carries no console url');
+  return value.url.replace(/\/$/, '');
+}
+
+// The body runs only when the proxy is started as a program: the retry test imports the refused
+// helper above, and importing must not parse arguments or bind ports.
+if (import.meta.main) {
+
+const options = parseArguments(process.argv.slice(2));
+for (const [label, value] of [['--https-port', options.httpsPort], ['--http-port', options.httpPort]] as const) {
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw new Error(label + ' must be a port number between 0 and 65535, not ' + String(value));
+  }
+}
+if (!Number.isInteger(options.maxBody) || options.maxBody <= 0) {
+  throw new Error('--max-body must be a positive number of bytes, not ' + String(options.maxBody));
+}
+if (!Number.isInteger(options.retryWindow) || options.retryWindow < 0 || options.retryWindow > RETRY_WINDOW_MAX) {
+  throw new Error(options.retrySource + ' must be a whole number of ms between 0 and ' + RETRY_WINDOW_MAX + ', not ' + String(options.retryWindow));
+}
+assertRegular(options.cert, 'certificate');
+assertPrivate(options.key, 'key');
+const upstream = await resolveUpstream(options.upstream);
+// Whatever the source, the upstream must be loopback: the console is never exposed.
+assertLoopbackUpstream(upstream);
 
 let waitingRequests = 0;
 let waitingSockets = 0;
@@ -257,33 +293,6 @@ async function forwardWithRetry(target: URL, init: RequestInit, signal: AbortSig
   }
 }
 
-async function resolveUpstream(declared: string): Promise<string> {
-  if (declared) return declared.replace(/\/$/, '');
-  const state = Bun.file('.lab/upstream/server.json');
-  if (!(await state.exists())) throw new Error('No upstream given and .lab/upstream/server.json is absent');
-  const value = await state.json();
-  if (typeof value.url !== 'string') throw new Error('server.json carries no console url');
-  return value.url.replace(/\/$/, '');
-}
-
-const options = parseArguments(process.argv.slice(2));
-for (const [label, value] of [['--https-port', options.httpsPort], ['--http-port', options.httpPort]] as const) {
-  if (!Number.isInteger(value) || value < 0 || value > 65535) {
-    throw new Error(label + ' must be a port number between 0 and 65535, not ' + String(value));
-  }
-}
-if (!Number.isInteger(options.maxBody) || options.maxBody <= 0) {
-  throw new Error('--max-body must be a positive number of bytes, not ' + String(options.maxBody));
-}
-if (!Number.isInteger(options.retryWindow) || options.retryWindow < 0 || options.retryWindow > RETRY_WINDOW_MAX) {
-  throw new Error(options.retrySource + ' must be a whole number of ms between 0 and ' + RETRY_WINDOW_MAX + ', not ' + String(options.retryWindow));
-}
-assertRegular(options.cert, 'certificate');
-assertPrivate(options.key, 'key');
-const upstream = await resolveUpstream(options.upstream);
-// Whatever the source, the upstream must be loopback: the console is never exposed.
-assertLoopbackUpstream(upstream);
-
 // An environment's Realtime socket. The console listener checks the key and the environment;
 // this proxy only carries the socket across TLS.
 const REALTIME_SOCKET = /^\/[a-z][a-z0-9_]{1,30}\/realtime\/v1\/websocket$/;
@@ -295,7 +304,9 @@ const secure = Bun.serve<Bridge>({
   hostname: '127.0.0.1',
   tls: {cert: Bun.file(options.cert), key: Bun.file(options.key)},
   websocket: {
-    // Bun's own default is 16 MiB; past this Bun drops the connection (the client sees 1006).
+    // Bun's own default is 16 MiB; past this cap Bun drops the socket: 1.3.14 without a close
+    // frame, the client sees 1006; Bun 1.4.5 sends the standard's 1009 frame (both measured
+    // 2026-12-28).
     maxPayloadLength: SOCKET_MESSAGE_MAX,
     open(socket) {
       const deadline = Date.now() + options.retryWindow;
@@ -311,6 +322,8 @@ const secure = Bun.serve<Bridge>({
         upstreamSocket.binaryType = 'arraybuffer';
         socket.data.upstream = upstreamSocket;
         let opened = false;
+        let failure: unknown;
+        upstreamSocket.onerror = event => { failure = (event as {error?: unknown}).error; };
         upstreamSocket.onopen = () => {
           opened = true;
           settle('open', retries);
@@ -322,8 +335,12 @@ const secure = Bun.serve<Bridge>({
         upstreamSocket.onclose = event => {
           if (opened) return socket.close(closeCode(event.code), event.reason);
           if (socket.data.closed) return settle('client gone', retries);
-          // Refused before the handshake (Bun reports 1006 'Failed to connect'): nothing reached the console.
-          const delay = event.code === 1006 && event.reason === 'Failed to connect' ? nextDelay(retries, deadline) : null;
+          // Refused before the handshake: nothing reached the console. 1.3.14 says so on the close
+          // event ('Failed to connect'); current Bun instead carries ECONNREFUSED on the error
+          // event and leaves every failed handshake a bare 1006 (1.4.5, measured 2026-12-28). A
+          // handshake the upstream answered or reset may have been seen there and is never retried.
+          const retryable = refused(failure) || (event.code === 1006 && event.reason === 'Failed to connect');
+          const delay = retryable ? nextDelay(retries, deadline) : null;
           if (delay === null || (!waiting && waitingSockets >= WAITING_SOCKETS_MAX)) {
             settle('1011', retries);
             return socket.close(1011, 'Upstream unavailable');
@@ -444,3 +461,4 @@ const stop = () => {
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
+}

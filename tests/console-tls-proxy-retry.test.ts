@@ -6,6 +6,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import net from 'node:net';
+import {refused} from '../deploy/console-tls-proxy';
 import type {Server, Subprocess} from 'bun';
 
 const PROXY = join(import.meta.dir, '..', 'deploy', 'console-tls-proxy.ts');
@@ -440,8 +441,10 @@ test('a Realtime message above 4 MiB drops the socket and never reaches the upst
     for (let tries = 0; received.length === 0 && tries < 50; tries += 1) await Bun.sleep(50);
     expect(received).toEqual([4 * 1024 * 1024]);
     socket.send(new Uint8Array(4 * 1024 * 1024 + 1));
-    // Bun drops the connection without a close frame ('Received too big message'), so the client sees 1006, not 1009.
-    expect(await code).toBe(1006);
+    // Bun enforces the cap itself: 1.3.14 drops the connection without a close frame, so the
+    // client sees 1006; Bun 1.4.5 sends the standard's 1009 frame. Either way the oversized
+    // message never reaches the upstream, as the expectations below assert.
+    expect([1006, 1009]).toContain(await code);
     for (let tries = 0; !upstreamClosed && tries < 50; tries += 1) await Bun.sleep(50);
     expect(upstreamClosed).toBe(true);
     expect(received).toEqual([4 * 1024 * 1024]);
@@ -450,3 +453,27 @@ test('a Realtime message above 4 MiB drops the socket and never reaches the upst
     await stopProxy(proxy);
   }
 }, 15_000);
+
+test('the refused decision accepts exactly the codes Bun reports for a refused connect', () => {
+  // Measured 2026-12-28: 1.3.14 throws ConnectionRefused, 1.4.5 and 1.5.0 throw ECONNREFUSED.
+  // An error that may have carried bytes, and anything without such a code, is never refused.
+  expect(refused({code: 'ConnectionRefused'})).toBe(true);
+  expect(refused({code: 'ECONNREFUSED'})).toBe(true);
+  expect(refused({code: 'ECONNRESET'})).toBe(false);
+  expect(refused({code: 'ConnectionClosed'})).toBe(false);
+  expect(refused(new Error('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'))).toBe(false);
+  expect(refused({})).toBe(false);
+  expect(refused(undefined)).toBe(false);
+});
+
+test('a fresh connect refusal on the Bun running the test is what the decision calls refused', async () => {
+  const probe = Bun.serve({port: 0, hostname: '127.0.0.1', fetch: () => new Response()});
+  const port = probe.port as number;
+  probe.stop(true);
+  try {
+    await fetch('http://127.0.0.1:' + port + '/health');
+    throw new Error('a closed port answered');
+  } catch (error) {
+    expect(refused(error)).toBe(true);
+  }
+});

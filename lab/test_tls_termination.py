@@ -28,7 +28,9 @@ class InterfaceTests(unittest.TestCase):
     def test_the_public_host_is_required_and_used_instead_of_the_client_header(self):
         from pathlib import Path
         proxy=(Path(__file__).resolve().parent.parent/'deploy'/'console-tls-proxy.ts').read_text()
-        self.assertIn("for (const required of ['cert', 'key', 'public-host'])",proxy)
+        for flag in ('--cert','--key','--public-host'):
+            with self.subTest(flag=flag):
+                self.assertIn("'"+flag+" is required'",proxy)
         self.assertIn("const host = served.kind === 'studio' ? served.host : options.publicHost;",proxy)
         self.assertIn("location: 'https://' + host",proxy)
         self.assertIn('if (!served) return misdirected();',proxy)
