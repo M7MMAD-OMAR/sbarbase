@@ -67,6 +67,20 @@ def record(state, reclaimed=None, failure=None, catalog=CATALOG):
 def clear(run=docker, catalog=CATALOG):
     """Runs the one prune and records what it freed. Returns 0 or 1."""
     record('running', catalog=catalog)
+    try:
+        profile = docker_profile.from_environment()
+    except docker_profile.ProfileError:
+        profile = None
+    if profile is not None and profile.profile == 'podman-v1':
+        # Podman's compat API answers Not Found for `docker builder prune --force`
+        # (measured 2026-12-29, compatibility row 60). The clear is reported as not
+        # supported on this engine instead of failing inside the prune. It is never
+        # routed to a broader prune either: removing images would take away the way
+        # back of an update (docs/engineering/UPGRADES.md), and the one removing
+        # command this file may run stays the builder prune above. The size row from
+        # `docker system df` keeps working there and stays what the console shows.
+        record('failed', failure='Clearing the build cache is not supported on this Podman engine. Nothing was touched.', catalog=catalog)
+        return 1
     before = size(run)
     try:
         run(*PRUNE)
