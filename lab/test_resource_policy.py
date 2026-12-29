@@ -524,6 +524,44 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class VolumeRootTests(unittest.TestCase):
+    """The volume root follows the engine's storage layout, behind the profile."""
+
+    def test_local_v1_keeps_todays_path_under_its_default_root(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(policy.volume_root(), '/var/lib/docker')
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'local-v1'}):
+            self.assertEqual(policy.volume_root(), '/var/lib/docker')
+
+    def test_podman_v1_derives_the_volume_root_from_the_profiles_data_root(self):
+        # Measured 2026-12-29: volumes at /var/lib/containers/storage/volumes/<name>/_data.
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(policy.volume_root(), '/var/lib/containers/storage/volumes')
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1',
+                                       'SBARBASE_DOCKER_DATA_ROOT': '/srv/containers/storage'}):
+            self.assertEqual(policy.volume_root(), '/srv/containers/storage/volumes')
+
+    def test_a_local_v1_custom_data_root_changes_nothing(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_DATA_ROOT': '/srv/docker'}):
+            self.assertEqual(policy.volume_root(), '/var/lib/docker')
+
+    def test_an_invalid_profile_refuses_with_its_reason(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'unknown-profile'}):
+            with self.assertRaisesRegex(policy.ResourcePolicyError, 'unknown_docker_profile'):
+                policy.volume_root()
+
+    def test_io_device_defaults_to_the_profiles_volume_root(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(policy, 'volume_root', return_value=directory), \
+                    patch.object(policy, 'known_block_device', return_value=True), \
+                    patch.object(policy, 'whole_disk', return_value='/dev/fixture'):
+                self.assertEqual(policy.io_device(runner=lambda target: '/dev/fixture'), '/dev/fixture')
+        with patch.object(policy, 'volume_root', return_value='/missing-volume-root'), \
+                patch.object(policy, '_findmnt', side_effect=AssertionError('findmnt on a missing root')):
+            self.assertIsNone(policy.io_device())
+
+
 class DeviceProfileCache(unittest.TestCase):
     def test_cache_separates_normalized_roots_and_engine_identities(self):
         import docker_profile

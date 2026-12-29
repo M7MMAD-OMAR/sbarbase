@@ -197,9 +197,12 @@ def discard(state=STATE):
 
 
 # Where Docker's cgroup v2 hierarchy keeps a container's memory accounting: the systemd driver,
-# then the cgroupfs driver.
+# then the cgroupfs driver. Rootful Podman keeps it at the libpod scope under /machine.slice
+# (measured 2026-12-29 on Podman 6.2.1). The libpod path does not exist under Docker and the
+# docker paths do not exist under Podman, where without the third form the strict side would
+# already credit 0, so listing it changes nothing for local-v1.
 CGROUP = Path('/sys/fs/cgroup')
-CGROUP_PATHS = ('system.slice/docker-{id}.scope', 'docker/{id}')
+CGROUP_PATHS = ('system.slice/docker-{id}.scope', 'docker/{id}', 'machine.slice/libpod-{id}.scope/container')
 # An environment's Studio pair, which the start placement does not count (lab/studio.py names).
 STUDIO = ('-studio', '-meta')
 # The containers the start placement counts (lab/resource_policy.py start_placement): the database,
