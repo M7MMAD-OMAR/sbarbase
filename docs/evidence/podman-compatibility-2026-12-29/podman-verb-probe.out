@@ -1,0 +1,121 @@
+== run / create (rows 1-14) ==
+FAIL(125) r1 run full flag set | docker: Error response from daemon: container create: /dev/null: not a block device  Run 'docker run --help' for more information 
+
+error: no such object: sbr-probe-r1
+
+error: no such object: sbr-probe-r1
+  cgroup:  cpu.max=cat: /sys/fs/cgroup/cpu.max: No such file or directory   cpu.weight=cat: /sys/fs/cgroup/cpu.weight: No such file or directory   memory.max=cat: /sys/fs/cgroup/memory.max: No such file or directory   memory.swap.max=cat: /sys/fs/cgroup/memory.swap.max: No such file or directory   pids.max=cat: /sys/fs/cgroup/pids.max: No such file or directory   io.max=cat: /sys/fs/cgroup/io.max: No such file or directory   io.bfq.weight=cat: /sys/fs/cgroup/io.bfq.weight: No such file or directory 
+PASS r2 create with healthcheck | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0
+  Healthcheck={"Test":["CMD-SHELL","true"],"Interval":30000000000,"Timeout":10000000000,"Retries":3} StartedAt=0001-01-01T00:00:00Z
+PASS r2 start | sbr-probe-r2
+PASS r3 run --pull never (space form) | 8a4e2cfaa6a6afc50bf9951e580e0513380ad7470037c16294d35338abcd6ac6
+PASS r4 run --rm with entrypoint sh | r4-ok
+PASS r6 run --restart=no --cidfile | 71f26c8c7b85084865858f01970dcaf253100c641369fbda39016637338286fd
+  cidfile: 71f26c8c7b8508486585
+PASS r9 run --mount volume + cap-add | bd60f002d293127f80e05b31f9b84338c170c2b78701ed971a7004e0f1a9e052
+  Mounts=[{"Type":"volume","Name":"sbr-probe-vol","Source":"/var/lib/containers/storage/volumes/sbr-probe-vol/_data","Destination":"/data","Driver":"local","Mode":"","RW":true,"Propagation":"rprivate"}] CapAdd=[]
+PASS r14 run with published port | 3abeb87ef6fa4590d3fb6b4b3e04068fe304c78b77cf1f95c9318076708a5e49
+  PortBindings={"9000/tcp":[{"HostIp":"127.0.0.1","HostPort":"19090"}]}
+
+== networks (rows 35-42) ==
+PASS net create icc=false | 61791b46e4ca85e183af0bd3bed223027bf82b69c0c32afb668c6cdedd314b00
+  net id=61791b46e4ca85e1
+  Options={} Driver=bridge Internal=true Labels=map[io.sbarbase.functions:e1 io.sbarbase.owner:probe] IPAM.Driver=default
+  gateway: 10.97.0.1  subnets: 10.97.0.0/24 
+  host bridge interfaces: 
+PASS r12a run on net | f253ae3f028f624eb787c50308c10953c7298a531530a5049b269db0243a899f
+PASS r12b run on net | 178b94cbd16c98cbfaf7aba5b466de4ed857530adef28754d0f92abae3e23368
+PASS r12c network container: | ad78653e059331d45cf90ad7e89e4631e6b8260d40438238688b5e733f05bb6d
+  ip a=10.97.0.2 b=10.97.0.3
+PASS icc test: a pings b (FAIL means isolated as icc=false asks) | PING 10.97.0.3 (10.97.0.3): 56 data bytes;64 bytes from 10.97.0.3: seq=0 ttl=42 time=0.088 ms;;--- 10.97.0.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;rou
+FAIL(1) network connect --alias | Error response from daemon: "" is not supported: invalid network mode 
+FAIL(1) network disconnect --force | Error response from daemon: "" is not supported: invalid network mode 
+PASS network ls --format Name (filter label functions) | sbr-probe-net
+PASS network ls --format ID | 61791b46e4ca
+PASS network ls -q | 61791b46e4ca
+PASS network ls --quiet --no-trunc | 61791b46e4ca85e183af0bd3bed223027bf82b69c0c32afb668c6cdedd314b00
+PASS network ls --filter name=^NET$ | sbr-probe-net
+
+== volumes (rows 36-38) ==
+PASS volume create --driver local --label | sbr-probe-vol2
+PASS volume inspect (Labels) | {"io.sbarbase.owner":"probe"} local
+PASS volume ls --format Name | sbr-probe-vol2
+PASS volume rm | sbr-probe-vol2
+
+== exec (rows 19-27) ==
+PASS exec plain | exec-ok
+PASS exec -i with stdin | 
+PASS exec --user 100:101 | 100
+PASS exec pressure files | some avg10=0.29 avg60=0.08 avg300=0.01 total=75394;full avg10=0.29 avg60=0.08 avg300=0.01 total=66361;some avg10=0.09 avg60=0.02 avg300=0.00 total=22972;full avg10=0.09 avg60=0.02 avg300=0.0
+FAIL(1) exec no such container text | Error response from daemon: no container with name or ID "sbr-probe-nope" found: no such container 
+
+== inspect formats and ps (rows 28-34, 62) ==
+PASS inspect label | probe
+PASS inspect State.Running / StartedAt | true 2026-12-29T04:13:49.612377643Z
+PASS inspect json HostConfig (size) | {"Binds":[],"ContainerIDFile":"","LogConfig":{"Type":"journald","Config":null},"NetworkMode":"none","PortBindings":{},"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"AutoRemove":false,"
+PASS container inspect projection | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0|/sbr-probe-r2|<no value>|sha256:fdaa3f3a154c168f5ca7ac7c0d648a20efccd22630909c0d22f9bcee0027fb35
+PASS container ls -aq --no-trunc --filter name=^/NAME$ | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0
+PASS container ls --filter id= | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0
+PASS image inspect Config.Env | ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","DOCKER_VERSION=29.8.2","DOCKER_BUILDX_VERSION=0.37.2","DOCKER_COMPOSE_VERSION=5.5.1","DOCKER_TLS_CERTDIR=/certs"]
+PASS image inspect RepoDigests | ["docker.io/library/docker@sha256:b0dfb3beea69612ccf1f9cfd8f74179b9c497d6b0c9e1294664dffe9bc1c070a","docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ea
+PASS images --format ID REF | fdaa3f3a154c
+FAIL(1) image inspect missing (text matters) | Error response from daemon: failed to find image public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000: public.ecr.aws/su
+FAIL(125) run --pull=never missing image (text matters) | docker: Error response from daemon: no such image: public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000: image not known
+PASS ps -q --filter label | 32a066d83791;8a4e2cfaa6a6;71f26c8c7b85;bd60f002d293;3abeb87ef6fa;f253ae3f028f;178b94cbd16c;ad78653e0593
+PASS ps -q --no-trunc --filter label --filter name=^/NAME$ | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0
+PASS ps -aq --filter network= | f253ae3f028f;178b94cbd16c
+PASS ps -a --filter label (key only) | sbr-probe-r2;sbr-probe-r3;sbr-probe-r6;sbr-probe-r9;sbr-probe-r14;sbr-probe-r12a;sbr-probe-r12b;sbr-probe-r12c
+PASS ps -a Names<TAB>State | sbr-probe-r2	running;sbr-probe-r3	running;sbr-probe-r6	running;sbr-probe-r9	running;sbr-probe-r14	running;sbr-probe-r12a	running;sbr-probe-r12b	running;sbr-probe-r12c	running
+PASS ps -a Names<TAB>Status | sbr-probe-r2	Up 10 seconds;sbr-probe-r3	Up 9 seconds;sbr-probe-r6	Up 8 seconds;sbr-probe-r9	Up 7 seconds;sbr-probe-r14	Up 7 seconds;sbr-probe-r12a	Up 4 seconds;sbr-probe-r12b	Up 4 seconds;sb
+PASS ps -a --no-trunc ID Names | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0 sbr-probe-r2;8a4e2cfaa6a6afc50bf9951e580e0513380ad7470037c16294d35338abcd6ac6 sbr-probe-r3;71f26c8c7b85084865858f01970dcaf253
+PASS ps --format Names | sbr-probe-r2;sbr-probe-r3;sbr-probe-r6;sbr-probe-r9;sbr-probe-r14;sbr-probe-r12a;sbr-probe-r12b;sbr-probe-r12c
+PASS ps --all --no-trunc --format ID | 32a066d83791d2229767e4c690adb383a70109235fc2961468b685efdb7cd6b0;8a4e2cfaa6a6afc50bf9951e580e0513380ad7470037c16294d35338abcd6ac6;71f26c8c7b85084865858f01970dcaf253100c641369fbda390166373382
+FAIL(1) ps -a Names Id State | failed to execute template: template: :1:13: executing "" at <.Id>: can't evaluate field Id in type *formatter.ContainerContext 
+
+== lifecycle (rows 43-53) ==
+PASS stop -t 5 | sbr-probe-r2
+PASS start | sbr-probe-r2
+PASS stop --time 5 | Flag --time has been deprecated, use --timeout instead;sbr-probe-r2
+PASS start again | sbr-probe-r2
+PASS stop --timeout 5 | sbr-probe-r2
+PASS stop --time -1 (infinite) | Flag --time has been deprecated, use --timeout instead;sbr-probe-r2
+PASS start r3 | sbr-probe-r3
+PASS restart -t 10 | sbr-probe-r3
+PASS restart --time 10 | Flag --time has been deprecated, use --timeout instead;sbr-probe-r3
+PASS rename | 
+PASS kill -s SIGUSR1 | sbr-probe-r3b
+PASS kill --signal=KILL | sbr-probe-r3b
+PASS wait | 137
+FAIL(1) logs --tail 60 | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) logs --timestamps --tail 5 | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) stats MemUsage | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) stats Name<TAB>MemUsage | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) stats --no-trunc --no-stream | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) stats json | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+  pids.max before update:  pids.max=cat: /sys/fs/cgroup/pids.max: No such file or directory 
+FAIL(1) update --pids-limit 64 | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+  pids.max after update:   pids.max=cat: /sys/fs/cgroup/pids.max: No such file or directory 
+  HostConfig.PidsLimit after update: 
+error: no such object: sbr-probe-r1
+FAIL(1) cp container -> host | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) cp host -> container | lstat /tmp/sbarbase-audit/podman-probe/hostname.copy: no such file or directory 
+FAIL(1) exec read copied file | Error response from daemon: no container with name or ID "sbr-probe-r1" found: no such container 
+FAIL(1) rm | Error response from daemon: cannot remove container 3abeb87ef6fa4590d3fb6b4b3e04068fe304c78b77cf1f95c9318076708a5e49 as it is running - running or paused containers canno
+PASS rm -f | sbr-probe-r12c
+PASS rm -fv | sbr-probe-r9
+
+== info, system, context (rows 57-61) ==
+  ID call 1: ade4a2f4-417f-418b-b07f-2de4a15eafd2
+  ID call 2: a2c06405-9e72-4770-8a37-52b738afdf60
+PASS info Name OSType | pc2 linux
+PASS info DockerRootDir | /var/lib/containers/storage
+  info json keys: 59
+PASS system df Type Size Reclaimable | Images	497.1MB	215.7MB (43%);Containers	72.35kB	23.88kB (33%);Local Volumes	0B	0B;Build Cache	0B	0B
+PASS system df -v json Volumes | [{"Availability":"N/A","Driver":"","Group":"N/A","Labels":"","Links":"0","Mountpoint":"","Name":"sbr-probe-vol","Scope":"local","Size":"0B","Status":"N/A"}]
+FAIL(1) builder prune --force | DEPRECATED: The legacy builder is deprecated and will be removed in a future release.             Install the buildx component to build images with BuildKit:             
+PASS context inspect endpoint | unix:///run/podman/podman.sock
+
+== build (row 56) ==
+PASS build --iidfile --tag --label --build-arg | Sending build context to Docker daemon  2.048kB;STEP 1/3: FROM docker.io/library/ubuntu@sha256:3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e;STEP 2/3: COPY --chmod=0755 
+leftover probe objects: containers=0 networks=0 volumes=0
+end of probes

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Phase 1, second pass: the same forms with fully qualified image names, which is what
+# Buildah needs when no TTY can answer the short-name prompt.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+mkdir -p "$W/ctx"
+UB=docker.io/library/ubuntu@sha256:3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e
+BUNTAG=docker.io/oven/bun:1.3.14@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4
+BUNDIG=docker.io/oven/bun@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4
+DOCKER=docker.io/library/docker:29-cli@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+run() { name=$1; shift; printf '%s\n' "$@" > "$W/ctx/Containerfile"; out=$(cd "$W/ctx" && sudo timeout 300 podman build --no-cache --timestamp=0 -q -t sbr-probe-"$name" . 2>&1); code=$?; echo "[$name] exit=$code $(echo "$out" | tail -n 1 | cut -c1-180)"; sudo podman rmi -f sbr-probe-"$name" >/dev/null 2>&1; }
+
+run fq-tag-and-digest "FROM $UB" "COPY --from=$BUNTAG /usr/local/bin/bun /tmp/bun"
+run fq-digest-only "FROM $UB" "COPY --from=$BUNDIG /usr/local/bin/bun /tmp/bun"
+run fq-named-stage "FROM $UB AS base" "FROM $BUNDIG AS bun" "COPY --from=bun /usr/local/bin/bun /tmp/bun"
+run fq-docker-cli "FROM $UB" "COPY --from=$DOCKER /usr/local/bin/docker /tmp/docker"
+run copy-chmod "FROM $UB" "COPY --chmod=0755 Containerfile /tmp/cf"
+echo "end of probes"

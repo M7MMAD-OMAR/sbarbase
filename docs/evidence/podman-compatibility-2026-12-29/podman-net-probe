@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Phase 1, networks under Podman: cross-network isolation, where the bridge lives, whether
+# host nftables rules see container traffic, and br_netfilter. Temporary nft table sbrprobe.
+set -u
+W=/tmp/sbarbase-audit/podman-probe
+SOCK=/run/podman/podman.sock
+IMG=docker.io/library/docker@sha256:b1805116a6a86cc591b5d5f60a910a0715cdcc9d18d866ad68b1457ead25c35c
+D=$W/bin/docker
+P=sbr-probe
+d() { sudo env -i PATH="$PATH" LC_ALL=C timeout 40 "$D" --host "unix://$SOCK" "$@"; }
+t() { label=$1; shift; out=$(d "$@" 2>"$W/err.txt"); code=$?; first=$(printf '%s' "$out" | head -c 200 | tr '\n' ';'); err=$(head -c 160 "$W/err.txt" | tr '\n' ' '); if [ $code -eq 0 ]; then echo "PASS $label | $first"; else echo "FAIL($code) $label | $err"; fi; }
+ip() { d inspect --format "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$1" 2>/dev/null; }
+cleanup() { sudo nft delete table sbrprobe >/dev/null 2>&1; for c in $(d ps -aq --filter label=io.sbarbase.owner=probe 2>/dev/null); do d rm -f "$c" >/dev/null 2>&1; done; for n in $(d network ls --format '{{.Name}}' 2>/dev/null | grep "^$P-"); do d network rm "$n" >/dev/null 2>&1; done; }
+cleanup
+echo "sysctl net.bridge.bridge-nf-call-iptables = $(sysctl -n net.bridge.bridge-nf-call-iptables 2>&1) | br_netfilter loaded: $(lsmod | grep -c '^br_netfilter') | firewalld: $(systemctl is-active firewalld 2>&1)"
+echo "nft tables before: $(sudo nft list tables 2>/dev/null | awk '{print $3}' | tr '\n' ' ')"
+
+echo; echo "== two non-internal networks with explicit bridge names =="
+t "network create A (bridge sbrbrA)" network create --label io.sbarbase.owner=probe --opt com.docker.network.bridge.name=sbrbrA --subnet 10.97.5.0/24 --gateway 10.97.5.1 "$P-A"
+t "network create B (bridge sbrbrB)" network create --label io.sbarbase.owner=probe --opt com.docker.network.bridge.name=sbrbrB --subnet 10.97.6.0/24 --gateway 10.97.6.1 "$P-B"
+echo "host bridges seen in the host namespace: $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^sbrbr' | tr '\n' ' ')"
+echo "netavark rules mentioning the bridges: $(sudo nft list ruleset 2>/dev/null | grep -c -E 'sbrbrA|sbrbrB')"
+t "run a1 on A" run -d --pull=never --name "$P-a1" --label io.sbarbase.owner=probe --network "$P-A" --memory 64m "$IMG" sleep 300
+t "run a2 on A" run -d --pull=never --name "$P-a2" --label io.sbarbase.owner=probe --network "$P-A" --memory 64m "$IMG" sleep 300
+t "run b1 on B" run -d --pull=never --name "$P-b1" --label io.sbarbase.owner=probe --network "$P-B" --memory 64m "$IMG" sleep 300
+A1=$(ip "$P-a1"); A2=$(ip "$P-a2"); B1=$(ip "$P-b1"); echo "ips: a1=$A1 a2=$A2 b1=$B1"
+t "same network: a1 -> a2 (expect reachable)" exec "$P-a1" ping -c 1 -W 2 "$A2"
+t "cross network: a1 -> b1 (FAIL means isolated)" exec "$P-a1" ping -c 1 -W 2 "$B1"
+t "cross network by DNS name: a1 -> b1 name (FAIL means not resolvable)" exec "$P-a1" nslookup "$P-b1" 2>/dev/null
+t "outbound internet from a1: ping 1.1.1.1" exec "$P-a1" ping -c 1 -W 3 1.1.1.1
+t "host reachability from a1: ping gateway" exec "$P-a1" ping -c 1 -W 2 10.97.5.1
+
+echo; echo "== does a host nftables forward rule see container traffic? =="
+sudo nft -f - <<'NFT'
+table sbrprobe {
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    iifname "sbrbrA" ip daddr 1.1.1.1 counter drop
+    iifname "sbrbrA" oifname "sbrbrA" counter drop
+  }
+}
+NFT
+echo "table installed: $(sudo nft list table sbrprobe >/dev/null 2>&1 && echo yes || echo no)"
+t "with the drop rule: a1 -> internet 1.1.1.1 (FAIL means the rule is effective for routed traffic)" exec "$P-a1" ping -c 1 -W 3 1.1.1.1
+t "with the drop rule: a1 -> internet 8.8.8.8 (not matched by the rule; expect reachable)" exec "$P-a1" ping -c 1 -W 3 8.8.8.8
+t "with the drop rule: a1 -> a2 same bridge (FAIL means the rule is effective for switched traffic)" exec "$P-a1" ping -c 1 -W 2 "$A2"
+echo "rule counters:"; sudo nft list chain sbrprobe forward 2>/dev/null | grep -E 'counter' | sed 's/^ */  /' | cut -c1-140
+echo "tcp through the rule path (busybox nc to 1.1.1.1:80, expect FAIL if effective): $(d exec "$P-a1" sh -c 'nc -z -w 3 1.1.1.1 80 && echo connected || echo blocked' 2>&1 | tail -n 1)"
+
+echo; echo "== enable br_netfilter for the switched case =="
+sudo modprobe br_netfilter 2>&1 | head -n 1; echo "bridge-nf-call-iptables now: $(sysctl -n net.bridge.bridge-nf-call-iptables 2>&1)"
+if [ "$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null)" = "1" ]; then
+  t "with br_netfilter=1: a1 -> a2 same bridge (FAIL means isolated now)" exec "$P-a1" ping -c 1 -W 2 "$A2"
+  echo "counters:"; sudo nft list chain sbrprobe forward 2>/dev/null | grep -E 'counter' | sed 's/^ */  /' | cut -c1-140
+fi
+
+cleanup
+echo "leftover probe objects: containers=$(d ps -aq --filter label=io.sbarbase.owner=probe | wc -l) networks=$(d network ls --format '{{.Name}}' | grep -c "^$P-") nft table: $(sudo nft list table sbrprobe >/dev/null 2>&1 && echo present || echo removed)"
+echo "end of probes"

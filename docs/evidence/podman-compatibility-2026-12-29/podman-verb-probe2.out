@@ -1,0 +1,87 @@
+block device behind the storage root: /dev/mapper/fedora-root -> /dev/dm-0
+== r1: the full runtime flag set with a real block device ==
+PASS r1 run full flag set | 3cdeceb78791187dd8e1d020e95e3baf12214df20f91aeca69c02877da32082c
+
+template parsing error: template: :1:253: executing "" at <.HostConfig.StopTimeout>: map has no entry for key "StopTimeout"
+  Config: User=100:101 Env=[PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin container=podman DOCKER_TLS_CERTDIR=/certs DOCKER_VERSION=29.8.2 DOCKER_BUILDX_VERSION=0.37.2 DOCKER_COMPOSE_VERSION=5.5.1 HOME=/ HOSTNAME=3cdeceb78791] AppArmor=
+  cgroup: /machine.slice/libpod-3cdeceb78791187dd8e1d020e95e3baf12214df20f91aeca69c02877da32082c.scope/container
+  cpu.max=50000 100000 
+  cpu.weight=35 
+  memory.max=134217728 
+  memory.swap.max=0 
+  pids.max=32 
+  io.max=252:0 rbps=1048576 wbps=1048576 riops=10 wiops=10 
+  io.bfq.weight=default 300 
+  io.weight=default 100 
+
+== stats, update, cp, logs on r1 ==
+PASS stats MemUsage | 588KiB / 128MiB
+PASS stats Name<TAB>MemUsage | sbr-probe-r1	712KiB / 128MiB
+PASS stats --no-trunc | sbr-probe-r1	520KiB / 128MiB	0.00%
+PASS stats json | {"BlockIO":"541kB / 0B","CPUPerc":"0.00%","Container":"sbr-probe-r1","ID":"3cdeceb78791","MemPerc":"0.59%","MemUsage":"768KiB / 128MiB","Name":"sbr-probe-r1","NetIO":"0B / 0B","PIDs":"2"}
+  stats json keys: ['BlockIO', 'CPUPerc', 'Container', 'ID', 'MemPerc', 'MemUsage', 'Name', 'NetIO', 'PIDs']
+PASS update --pids-limit 64 | sbr-probe-r1
+  pids.max after update: 64 | HostConfig.PidsLimit: 64
+PASS cp container -> host | 
+PASS cp host -> container | 
+PASS exec read copied file | 3cdeceb78791
+PASS logs --tail 60 | 
+PASS logs --timestamps --tail 5 | 
+PASS exec --user 100:101 id | 100
+PASS exec pressure files | some avg10=0.00 avg60=0.00 avg300=0.00 total=0;full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+
+== error texts the code classifies ==
+--- docker image inspect public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000
+[];Error response from daemon: failed to find image public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000: public.ecr.aws/supabase/gotrue@sha256:0000000000000000000000000000000000000000000000000000000000000000: No such image;
+--- docker inspect sbr-probe-nope
+[];error: no such object: sbr-probe-nope;
+--- docker exec sbr-probe-r1 false
+
+--- docker rm sbr-probe-r1
+Error response from daemon: cannot remove container 3cdeceb78791187dd8e1d020e95e3baf12214df20f91aeca69c02877da32082c as it is running - running or paused containers cannot be removed without force: container state improper;
+--- docker builder prune --force
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.;            Install the buildx component to build images with BuildKit:;            https://docs.docker.com/go/buildx/;;Error response from daemon: Not Found;
+--- system df rows:
+Images	497.1MB	215.7MB (43%)
+Containers	13.95kB	0B (0%)
+Local Volumes	0B	0B
+Build Cache	0B	0B
+
+== networks: isolation options and bridge naming ==
+PASS network create sbr-probe-icc --opt com.docker.network.bridge.enable_icc=false --subnet 10.97.1.0/24 --gateway 10.97.1.1 | 03cf6da09ea3c2d0dbb99dbe95a799813e8f5731ed41212c9a4f51b80f9de247
+PASS network create sbr-probe-iso --opt isolate=true --subnet 10.97.2.0/24 --gateway 10.97.2.1 | 65a6a1570caedcede4d5aaf5c1b0c72ef449136ad5908a9781d1ab1879b3dcb8
+PASS network create sbr-probe-named --opt com.docker.network.bridge.name=sbrbrtest --subnet 10.97.3.0/24 --gateway 10.97.3.1 | 6b9bd8479ffe4211e93f21e24757b73ca63313a2349838fa33862f73cadece51
+PASS network create sbr-probe-plain --subnet 10.97.4.0/24 --gateway 10.97.4.1 | 2f2c569ba54bac5a978389968d8456273c7b6f414b1a92797eb754ab3df1140a
+--- sbr-probe-icc: {'driver': 'bridge', 'network_interface': 'podman1', 'internal': True}
+    docker inspect: Options={{.Options}}
+{}
+--- sbr-probe-iso: {'driver': 'bridge', 'network_interface': 'podman2', 'internal': True}
+    docker inspect: Options={{.Options}}
+{}
+--- sbr-probe-named: {'driver': 'bridge', 'network_interface': 'sbrbrtest', 'internal': True}
+    docker inspect: Options={{.Options}}
+{}
+--- sbr-probe-plain: {'driver': 'bridge', 'network_interface': 'podman3', 'internal': True}
+    docker inspect: Options={{.Options}}
+{}
+host interfaces now: CloudflareWARP 
+all non-physical interfaces: 
+PASS run a on sbr-probe-icc | fee4c7a452960e33aa409c34bcbe1e8ac93f73a932b26b93b60a450cac242012
+PASS run b on sbr-probe-icc | 46418d0982dadab1229021657aae99a59437880c1ea2854b6d464e5ffcb3dc25
+PASS [icc] a pings b (10.97.1.2 -> 10.97.1.3): FAIL means isolated | PING 10.97.1.3 (10.97.1.3): 56 data bytes;64 bytes from 10.97.1.3: seq=0 ttl=42 time=0.105 ms;;--- 10.97.1.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip min/avg/max = 0.105/0.105/0.105 
+FAIL(1) [icc] a resolves b by name | nslookup: write to '10.97.1.1': Message too large 
+PASS run a on sbr-probe-iso | 5d0c80554c93c94182900e5309e965519ead638ad595a975a53ea26ae20fba1a
+PASS run b on sbr-probe-iso | af49af3837bd0da5ac14094f6d6b17276605f6f919162368a17956c32b351681
+PASS [iso] a pings b (10.97.2.2 -> 10.97.2.3): FAIL means isolated | PING 10.97.2.3 (10.97.2.3): 56 data bytes;64 bytes from 10.97.2.3: seq=0 ttl=42 time=0.117 ms;;--- 10.97.2.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip min/avg/max = 0.117/0.117/0.117 
+FAIL(1) [iso] a resolves b by name | nslookup: write to '10.97.2.1': Message too large 
+PASS run a on sbr-probe-plain | f0887043379e89ea72f94e047eacb3ade966bc9927ec64a2c35d6207a9f37232
+PASS run b on sbr-probe-plain | 0c3e287969f14168aeb3fff398065067be0be7ef96134352ee97795811c14c1e
+PASS [plain] a pings b (10.97.4.2 -> 10.97.4.3): FAIL means isolated | PING 10.97.4.3 (10.97.4.3): 56 data bytes;64 bytes from 10.97.4.3: seq=0 ttl=42 time=0.095 ms;;--- 10.97.4.3 ping statistics ---;1 packets transmitted, 1 packets received, 0% packet loss;round-trip min/avg/max = 0.095/0.095/0.095 
+FAIL(1) [plain] a resolves b by name | nslookup: write to '10.97.4.1': Message too large 
+FAIL(1) network connect --alias (container on a normal network) | Error response from daemon: container f0887043379e89ea72f94e047eacb3ade966bc9927ec64a2c35d6207a9f37232 is already connected to network sbr-probe-plain: network is already connected 
+PASS network disconnect --force (same) | 
+PASS network inspect gateway | 10.97.4.1
+PASS network ls --filter name=^NET$ | sbr-probe-plain
+PASS network ls --filter name=NET (no slash, no anchor) | sbr-probe-plain
+leftover probe objects: containers=0 networks=0
+end of probes
