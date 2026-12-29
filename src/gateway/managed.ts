@@ -44,17 +44,29 @@ export function managedGateway(catalog:Catalog,keys:KeyStore,resolve:(runtime:st
  async function route(request:Request):Promise<Response> {
   const runtime=new URL(request.url).pathname.split('/')[1];
   try {
-   if(!runtime||!catalog.runtimeReady(runtime))
+   // Provision state, lifecycle fence, epoch and routing in one read (the key lookup is the
+   // second), each still executed against committed state on this very request.
+   if(!runtime)return Response.json({message:'Unknown environment'},{status:404});
+   const admission=catalog.runtimeAdmission(runtime);
+   if(!admission.ready)
     // A deleted environment's keys are revoked, so its apps get the answer a revoked key gets.
-    return runtime&&catalog.runtimeDeleted(runtime)?Response.json({message:'Invalid API key'},{status:401})
+    return admission.deleted?Response.json({message:'Invalid API key'},{status:401})
      :Response.json({message:'Unknown environment'},{status:404});
    const match=new URL(request.url).pathname.match(/^\/([a-z][a-z0-9_]{1,30})\/(auth|rest|storage|realtime|functions)\/v1(\/.*)?$/);
    if(!match||!match[2])return Response.json({message:'Unknown route'},{status:404});
-   const epoch=catalog.runtimeEpoch(runtime);
-   const allowed=()=>catalog.runtimeReady(runtime)&&catalog.runtimeEpoch(runtime)===epoch;
-   const access=gatewayKeyAccess(request,match[2],match[3]||'/',key=>keys.resolve(runtime,key));
+   const epoch=admission.epoch;
+   // Between two chunks a delete or a restore (which revoke the environment's keys) can move
+   // provision readiness and the epoch: re-read exactly those, fresh from committed state.
+   const allowed=()=>{
+    const generation=catalog.runtimeGeneration(runtime);
+    return generation.ready&&generation.epoch===epoch;
+   };
+   const access=gatewayKeyAccess(request,match[2],match[3]||'/',key=>keys.resolveAt(runtime,key,epoch));
    if(access instanceof Response)return access;
-   const routing=catalog.runtimeRouting(runtime);
+   // The routing row was read with admission but is built and validated only now, after the
+   // caller is authorized: a malformed or native-dedicated placement is refused here, never
+   // disclosed to, or parsed for, an unauthorized request.
+   const routing=catalog.runtimeRoutingFrom(runtime,admission.revision,admission.maintenance,admission.placement);
    const resolved=resolveRuntimePlacement(runtime,routing);
    if(resolved.profile==='native-dedicated')return Response.json({message:access.apiKey===null?'Environment routing unavailable':'Native dedicated placement is not admitted'},
     {status:503,headers:{'cache-control':'no-store'}});
@@ -96,7 +108,7 @@ export function managedGateway(catalog:Catalog,keys:KeyStore,resolve:(runtime:st
     return new Response(response.body?epochBody(response.body,allowed):null,{status:response.status,headers:response.headers});
    }) as typeof fetch;
    return await createGateway(new Map([[runtime,route]]),guardedTransport,
-    (environment,key)=>allowed()?keys.resolve(environment,key):null,10_000,concurrency)(request);
+    (environment,key)=>allowed()?keys.resolveAt(environment,key,epoch):null,10_000,concurrency)(request);
   } catch {
    return Response.json({message:'Environment routing unavailable'},{status:503});
   }

@@ -1,4 +1,4 @@
-import {Database,type Statement} from 'bun:sqlite';
+import {Database,type SQLQueryBindings,type Statement} from 'bun:sqlite';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {chmodSync} from 'node:fs';
 import {hasSchema,migrateStore,refuseNewer} from './store-version';
@@ -23,6 +23,7 @@ const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
  */
 export class KeyStore {
   private db:Database;
+  private storeClosed=false;
   /** The key lookup compiled once here instead of through db.query()'s statement cache.
    * Stateless: environment, digest and epoch all arrive as bound parameters. */
   private stResolve:Statement<{kind:KeyKind},[string,string,number]>;
@@ -43,8 +44,21 @@ export class KeyStore {
       if(path!==':memory:') chmodSync(path,0o600);
       this.db.exec('PRAGMA journal_mode=DELETE;');
       this.migrate();
-      this.stResolve=this.db.prepare<{kind:KeyKind},[string,string,number]>('SELECT kind FROM api_keys WHERE environment=? AND digest=? AND revoked_at IS NULL AND runtime_epoch=?');
+      this.stResolve=this.guarded(this.db.prepare<{kind:KeyKind},[string,string,number]>('SELECT kind FROM api_keys WHERE environment=? AND digest=? AND revoked_at IS NULL AND runtime_epoch=?'));
     } catch(error) {this.db.close();throw error;}
+  }
+  /** Statement.get on a finalized statement returns the row it last read instead of failing
+   * (measured on Bun 1.3.14; isFinalized stays false after Database.close() there too), so a
+   * closed store would answer from memory. Same guard as the catalog's: a closed store must
+   * throw like a fresh db.query() does. */
+  private guarded<Row,Params extends SQLQueryBindings[]>(statement:Statement<Row,Params>):Statement<Row,Params> {
+    const get=statement.get.bind(statement) as (...params:Params)=>Row|undefined;
+    const isClosed=()=>this.storeClosed||statement.isFinalized;
+    (statement as {get:(...params:Params)=>Row|undefined}).get=(...params:Params)=>{
+      if(isClosed())throw new RangeError('Cannot use a closed database');
+      return get(...params);
+    };
+    return statement;
   }
   private migrate() {
     const ready=()=>hasSchema(this.db,{api_keys:['runtime_epoch','name','token']},['api_keys_environment']);
@@ -82,6 +96,15 @@ export class KeyStore {
     if(row)return row.kind;
     return this.confirmationProbe?.(environment,token)?'publishable':null;
   }
+  /** resolve() against an epoch the caller already read (the gateway's combined admission
+   * row), so verifying a key costs one read instead of two. The epoch is still a bound
+   * parameter and the store is still read fresh on every call. */
+  resolveAt(environment:string,token:string,epoch:number):KeyKind|null {
+    if(token.length>8192) return null;
+    const row=this.stResolve.get(environment,digest(token),epoch);
+    if(row)return row.kind;
+    return this.confirmationProbe?.(environment,token)?'publishable':null;
+  }
   /** Reads the store; throws when it cannot. For `GET /health`, which confirms an upgrade. */
   check() {
     this.db.query('SELECT count(*) AS n FROM api_keys').get();
@@ -104,5 +127,5 @@ export class KeyStore {
   list(environment:string):KeyRecord[] {
     return this.db.query<KeyRecord,[string]>("SELECT id,environment,kind,name,created_at,revoked_at,CASE WHEN kind='publishable' AND revoked_at IS NULL THEN token END AS token FROM api_keys WHERE environment=? ORDER BY created_at,id").all(environment);
   }
-  close(){this.db.close();}
+  close(){this.storeClosed=true;this.db.close();}
 }
