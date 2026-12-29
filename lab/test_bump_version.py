@@ -78,6 +78,19 @@ class BumpVersionTests(unittest.TestCase):
         for file,text in before.items():
             self.assertEqual((self.root/file).read_text(encoding='utf-8'),text)
 
+    def test_a_bad_count_in_a_later_file_writes_nothing(self):
+        # package.json and release.json are fine and come first; the registry comes
+        # last and carries its version twice, so the whole bump must stop unwritten.
+        carried=json.loads(self.original('deploy/capabilities/registry.json'))['version']
+        registry=self.root/'deploy/capabilities/registry.json'
+        registry.write_text(self.original('deploy/capabilities/registry.json')
+                            +f'  "version": "{carried}",\n',encoding='utf-8')
+        before={file:(self.root/file).read_text(encoding='utf-8') for file in bump_version.VERSION_FILES}
+        with self.assertRaises(SystemExit):
+            bump_version.bump(self.root,NEXT)
+        for file,text in before.items():
+            self.assertEqual((self.root/file).read_text(encoding='utf-8'),text)
+
     def test_check_exits_one_on_a_disagreement_and_zero_on_agreement(self):
         carried=json.loads(self.original('package.json'))['version']
         (self.root/'package.json').write_text(

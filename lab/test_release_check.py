@@ -4,6 +4,7 @@ Every case stubs `bun` on a temporary PATH entry, so the suites never run here:
 these tests hold the script's own contract, not the suites it drives.
 """
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'scripts'/'release-check.sh'
+INSTALLER=ROOT/'scripts'/'install-git-hooks.sh'
 
 
 def stub_bun(directory,exit_code):
@@ -58,6 +60,30 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertNotEqual(done.returncode,0)
         self.assertIn('Step failed: root dependencies',done.stderr)
         self.assertIn('Run that step alone: bun install --frozen-lockfile',done.stderr)
+
+
+class HooksInstallerTests(unittest.TestCase):
+    def test_the_installer_configures_its_own_checkout_wherever_it_is_run_from(self):
+        # A copy of the checkout layout, so the real repository's config is never touched.
+        with tempfile.TemporaryDirectory() as directory:
+            checkout=Path(directory)/'checkout'
+            (checkout/'scripts').mkdir(parents=True)
+            (checkout/'.githooks').mkdir()
+            (checkout/'.githooks'/'pre-push').write_text('#!/bin/sh\nexit 0\n')
+            shutil.copy(INSTALLER,checkout/'scripts'/'install-git-hooks.sh')
+            caller=Path(directory)/'caller'
+            caller.mkdir()
+            for repository in (checkout,caller):
+                subprocess.run(['git','init','-q',str(repository)],check=True)
+            done=subprocess.run(['sh',str(checkout/'scripts'/'install-git-hooks.sh')],cwd=caller,
+                                capture_output=True,text=True,timeout=60)
+            self.assertEqual(done.returncode,0,done.stderr)
+            set_to=subprocess.run(['git','-C',str(checkout),'config','core.hooksPath'],capture_output=True,text=True)
+            self.assertEqual(set_to.stdout.strip(),'.githooks')
+            # The directory the installer was run from is not configured.
+            self.assertEqual(subprocess.run(['git','-C',str(caller),'config','core.hooksPath'],
+                                           capture_output=True,text=True).returncode,1)
+            self.assertTrue(os.access(checkout/'.githooks'/'pre-push',os.X_OK))
 
 
 if __name__=='__main__':

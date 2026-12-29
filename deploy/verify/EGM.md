@@ -1,0 +1,750 @@
+# Portable source verification (deploy/verify)
+
+## Overview
+
+deploy/verify is the portable source verification harness for the repository. Its shell entry points build pinned Docker images with the public source baked in and run Python probes inside constrained containers, writing evidence reports into a fresh output subdirectory per invocation. run.sh runs the seven ordered verification stages (plan-integrity, python-unit, bun-test, ui-typecheck, control-typecheck, ui-build, python-compile); reference-run.sh collects frozen public reference metadata; runtime-run.sh inspects the controller image offline; identity-run.sh selects one of 16 probe modes covering image admission, durable launch, Studio, upgrade, data tools, backup workflow and the fenced and configured native fixtures.
+
+The probes are standalone Python CLIs that drive the local Docker daemon through allowlisted transports. They admit only pinned immutable image references, exact resource identity and ownership labels, and refuse on stderr warnings, duplicate JSON keys, path traversal, symlink components or stale evidence; reports, raw command logs and digests are preserved as evidence. capability_registry.py validates detached execution proofs against the shipped registry, including a 30 day evidence window and exact test inventories. reference_bundle.py and reference_supplement.py verify the pinned upstream supabase/supabase commit, its tree and the per-platform OCI manifests against frozen packets.
+
+From any checkout, run `sh deploy/verify/run.sh`; the host needs Docker with Linux container support and a POSIX shell, and the default output directory is `.lab/portable-verification`. Each invocation creates a fresh subdirectory, so old reports never represent a failed new build. The verification image runs offline as an unprivileged user with no host mounts, no Docker socket and no published ports; a read-only socket bind on the inspection fixtures does not make the Docker API read-only. Do not place credentials in source files or in an output directory inside the checkout outside `.lab`, and do not call the image-only source hash helper on a contributor or production checkout. Updating the Ubuntu package snapshot or image digests requires a new verification run. The auxiliary files Dockerfile.dockerignore, Dockerfile.profile and native-startup-preparation.md are present in the directory and are not covered by the indexed citations below.
+
+Human-readable introduction: [README.md](./README.md).
+
+## Interface
+
+### Shell entry points and image definition
+
+- [deploy/verify/run.sh:run.sh] Builds `sbarbase-source-verify:<run>` from deploy/verify/Dockerfile and runs it attached, copying /evidence into the output directory; default destination `.lab/portable-verification`.
+- [deploy/verify/run.sh:cleanup] EXIT trap removing the started container and built image; INT exits 130, TERM exits 143.
+- [deploy/verify/identity-run.sh:mode] Second argument selects the probe for 16 modes: identity default, durable, studio, upgrade, data, workflow, fenced, session, files, defaults, topology, workers, bootstrap, configured-effects, configmeta, configpreserve; unknown exits 2.
+- [deploy/verify/identity-run.sh:run] First argument is the evidence destination (default `.lab/image-identity-verification`); each run writes `identity-<UTC stamp>-<pid>-<attempt>`, claimed by mkdir retried up to 100 times.
+- [deploy/verify/identity-run.sh:source_image] Builds `sbarbase-source-verify:$run` from deploy/verify/Dockerfile, then `sbarbase-identity-verify:$run` from Dockerfile.identity with build-arg SOURCE_VERIFY_IMAGE.
+- [deploy/verify/identity-run.sh:container] Probe runs via docker create: python3 entrypoint, env SBARBASE_FIXTURE_ID, SBARBASE_VERIFY_IMAGE_ID, GOMAXPROCS=1, network none, cap-drop ALL, no-new-privileges, pids-limit 64, memory 256m, cpus 1, readonly docker.sock bind.
+- [deploy/verify/identity-run.sh:subnet_admission] bootstrap and configured-effects modes run fixture_subnet.py and pass its receipt as env SBARBASE_FIXTURE_SUBNET_ADMISSION.
+- [deploy/verify/identity-run.sh:cleanup] EXIT trap invokes per-mode fallback cleanup; INT traps to exit 130 and TERM to exit 143.
+- [deploy/verify/reference-run.sh:reference-run.sh] Usage: verify or freeze with an optional output directory; builds the source image from deploy/verify/Dockerfile then the reference image from Dockerfile.reference with SOURCE_VERIFY_IMAGE; runs verify or freeze in a hardened container and copies /evidence.
+- [deploy/verify/reference-run.sh:cleanup] EXIT trap removing the started container and, when built, both images; INT exits 130, TERM exits 143.
+- [deploy/verify/runtime-run.sh:runtime-run.sh] Builds the controller image from the repo Dockerfile with --no-cache, never starts its own entrypoint, pipes deploy/verify/runtime_inspect.py into python3 in a constrained container; default destination `.lab/runtime-verification`.
+- [deploy/verify/runtime-run.sh:cleanup] EXIT trap removing the started container and built image; INT exits 130, TERM exits 143.
+- [deploy/verify/Dockerfile:bun] Stage bun copies the bun 1.3.14 binary from the digest pinned oven/bun image onto the ubuntu:26.04 base.
+- [deploy/verify/Dockerfile:RUN] Installs python3, python3-cryptography, nodejs, git, openssh-client, systemd, procps, ca-certificates, util-linux, tzdata from Ubuntu snapshot 20261002T000000Z.
+- [deploy/verify/Dockerfile:sbarbase] Creates non-root user sbarbase uid 10001 owning /opt/sbarbase (WORKDIR) and /evidence.
+- [deploy/verify/Dockerfile:public-tree] Writes marker /usr/local/share/sbarbase-source-verification/public-tree containing public-source-verification-v1 with mode 0444.
+- [deploy/verify/Dockerfile:ENTRYPOINT] Entrypoint /usr/bin/python3 deploy/verify/run_checks.py with ENV PYTHONUNBUFFERED=1.
+
+### Container-internal check harness
+
+- [deploy/verify/run_checks.py:STAGES] Seven ordered verification stages with commands: plan-integrity, python-unit, bun-test, ui-typecheck, control-typecheck, ui-build, python-compile.
+- [deploy/verify/run_checks.py:VERSIONS] Version probes for bun, git and dpkg-query packages, captured before the stages.
+- [deploy/verify/run_checks.py:plain_terminal_output] Strips OSC and CSI terminal control sequences while preserving newline counts; unrecognized controls remain and fail later checks.
+- [deploy/verify/run_checks.py:stage_diagnostics] For the four build stages, returns line-numbered diagnostics: control characters, warning or error line prefixes, TS error codes, bracketed tags.
+- [deploy/verify/run_checks.py:source_digest] SHA256 over sorted /opt/sbarbase files as path, NUL, bytes, NUL, skipping node_modules and __pycache__.
+- [deploy/verify/run_checks.py:main] Runs version probes and all stages with 900s timeouts, writes evidence logs and report.json, prints stage output; returns 0 or 1.
+- [deploy/verify/unittest_checks.py:main] Discovers lab/test_*.py via unittest, runs the suite, exits 0 only when successful, at least one test ran and nothing was skipped.
+- [deploy/verify/lifecycle_checks.py:main] CLI: positional stage of component or actual, --output path, --docker-host default unix:///var/run/docker.sock; prints a JSON summary and returns 1 when any check or cleanup failed.
+- [deploy/verify/lifecycle_checks.py:main] Component stage runs `bun test tests --timeout 10000`, unittest discovery in lab narrowed to the pattern `test_lifecycle*.py` and expecting 54 tests, and control typecheck; actual stage runs a journal check expecting 28 and a socket-mounted resource check expecting 40.
+- [deploy/verify/lifecycle_checks.py:command] subprocess.run wrapper capturing text output with a timeout, default 600 seconds; backs every docker invocation.
+- [deploy/verify/lifecycle_checks.py:source_digest] SHA-256 over all files under src, lab, tests, deploy, ui plus package.json, bun.lock, tsconfig.json, tsconfig.control.json, PROJECT_GOAL.md; skips node_modules, __pycache__, .lab; rejects symlinks.
+- [deploy/verify/runtime_inspect.py:inspect] Offline controller inspection returning a dict: scope, probe user (uid, account and whether any system account has uid 10001), python, cryptography, tool versions, timezone, file hashes, packages plus their sha256, limitations.
+- [deploy/verify/runtime_inspect.py:command] Runs a subprocess with 15s timeout and text capture; raises RuntimeError on nonzero exit, returns combined stripped stdout plus stderr.
+- [deploy/verify/runtime_inspect.py:__main__] Script entry prints sorted JSON; on failure prints passed:false with the error and exits 1.
+
+### Capability registry and proof admission
+
+- [deploy/verify/capability_registry.py:main] CLI with command validate, status, accept or identity; flags --root, --capability, --placement (latter two required together); prints JSON identity or status report; exit code 1 when any refusal exists.
+- [deploy/verify/capability_registry.py:Refusal] ValueError subclass: a malformed or incomplete capability contract must produce a visible refusal.
+- [deploy/verify/capability_registry.py:canonical, sha] Canonical JSON encoding (sorted keys, compact separators, ASCII bytes) and SHA-256 hex digest of bytes; basis for all digests.
+- [deploy/verify/capability_registry.py:safe_file] Path resolver for repository files; refuses traversal, absolute paths, backslashes and symlink components; requires an existing regular file.
+- [deploy/verify/capability_registry.py:no_duplicates, read_json] JSON object_pairs_hook that raises Refusal on duplicate keys, and the UTF-8 JSON reader through safe_file with duplicate key and nonfinite number refusal; wraps read failures in Refusal.
+- [deploy/verify/capability_registry.py:validate_schema] Validates a value against the shipped closed JSON Schema subset: $ref, type, enum, const, required, additionalProperties, minItems, uniqueItems, minLength, pattern, minimum.
+- [deploy/verify/capability_registry.py:source_identity] Builds sbarbase-public-source-v1 identity from path inventory with per file sha256, byte length and permission mode, hashed without host paths.
+- [deploy/verify/capability_registry.py:checked_bindings] Verifies registry bindings equal REQUIRED_BINDINGS exactly and each bound file sha256 matches; returns the canonical bindings digest.
+- [deploy/verify/capability_registry.py:load_registry] Loads, schema validates and cross checks the registry: pinned Supabase reference and commit, package version, bindings, capability inventory, slice coverage, placements, ledger history and per placement test rules.
+- [deploy/verify/capability_registry.py:date] Parses an ISO evidence timestamp, requires an explicit timezone, normalizes to UTC, else Refusal.
+- [deploy/verify/capability_registry.py:verify_proof] Verifies one detached execution proof: scope, source identity, registry, bindings and reference digests, host profile, 30 day evidence window, exact test inventory, passing counts, checksummed raw observation logs.
+- [deploy/verify/capability_registry.py:check] Produces per capability placement status rows and refusal list; gates claims on valid proof, production on acceptance, acceptance on implemented sources; rechecks source identity afterwards.
+- [deploy/verify/capability_registry.py:coverage] For a planning slice, requires current accepted acceptance proof on every non cloud-only placement covering it; returns refusals only.
+- [deploy/verify/capability_registry.py:REQUIRED_BINDINGS, SOURCE_FILES, PLACEMENTS] Fixed contract constants: binding inventory mapping reference, bundle, image lock, compose, config, fixture and schema ids to exact repository paths; fixed public source boundary with SOURCE_DIRECTORIES (src, lab, deploy, ui, tests, .github) and fixed files that callers cannot narrow through a proof packet; placement inventory legacy-shared, native-dedicated, cloud-only.
+- [deploy/verify/capability_registry.py:REQUIRED_CAPABILITIES, NATIVE_ADMISSION_TESTS, REQUIRED_SLICE_COVERAGE, FULL_SLICE_TESTS] Required capability id set SB-01 through SB-18 except SB-13, plus SB-13a, SB-13b and named feature capabilities through public-release; exact SB-13a acceptance test id set (original-startup, native-identities, cron-http-effects, sdk-flow, fenced-recovery); slice coverage for G0 (SB-01 and foundation-reference-distribution) and G12 (SB-03 and public-release); mandatory acceptance test inventories for the foundation-reference-distribution and public-release capabilities.
+- [deploy/verify/capability_registry.py:EXECUTION_IDENTITY_FIELDS, REGISTRY] Identity field tuple binding each raw observation to its proof execution record; with PROOF_DIRECTORY, REFERENCE, REFERENCE_BUNDLE, LEDGER, COMMIT the fixed paths of registry, proof directory, Supabase reference and bundle JSON, gauntlet ledger and pinned commit hash.
+
+### Image identity and lifecycle fixtures
+
+- [deploy/verify/image_identity_inspect.py:main] Image identity probe with scope local-public-immutable-image-admission; exits 0 when every pinned image is admitted, absence is recognized and tamper records are refused.
+- [deploy/verify/image_identity_inspect.py:main] Report records daemon info and one entry per install_server.pinned_images() result: component, logical_digest, reference, daemon_id, repo_digests, native_output_sha256 and an evidence file name.
+- [deploy/verify/image_identity_inspect.py:docker] Runs a docker command with text capture and a 60 second timeout, returning the CompletedProcess.
+- [deploy/verify/durable_identity_inspect.py:main] Standalone CLI: drives the real durable Runtime.launch against a lightweight Ubuntu Docker fixture: qualified create, retained reuse, image drift and owner collision refusals; exit 0 only when passed.
+- [deploy/verify/studio_identity_inspect.py:main] Fixture entrypoint: real Studio image admission plus one pinned Ubuntu sleep launch through a patched studio runtime; prints report JSON; exit 0 only when passed.
+- [deploy/verify/studio_identity_inspect.py:main] Reads required environment variable SBARBASE_FIXTURE_ID, which must fullmatch identity-[A-Za-z0-9-]+; missing variable raises before the guarded block.
+- [deploy/verify/studio_identity_inspect.py:main] Writes /evidence/service.json (created container inspect JSON) and /evidence/report.json (fixture report) as artifacts.
+- [deploy/verify/studio_identity_inspect.py:main] Launches pinned reference docker.io/library/ubuntu@sha256:3595d7fc4286a33fad0fd853a4063e654287a9c3787437d7937c94ca3f7a804e via studio.launch for operator.meta with env SBARBASE_PUBLIC_FIXTURE=yes.
+- [deploy/verify/upgrade_identity_inspect.py:main] Fixture entrypoint: AST-extracts upgrade logic from lab/upgrade.py and replays public lock admission against a synthetic Git history; prints summary JSON; exit 0 only when passed.
+- [deploy/verify/upgrade_identity_inspect.py:main] Writes /evidence/report.json with commands, attempted_image_commands, cases and error as an artifact.
+- [deploy/verify/data_tools_inspect.py:main] Standalone CLI: owned native PostgreSQL and Storage tool roundtrip with synthetic data: source dump and readonly refusal, pg_dump and pg_restore, Storage tar roundtrip, missing volume refusal; exit 0 only when passed.
+
+### Backup, restore and object file fixtures
+
+- [deploy/verify/backup_workflow_inspect.py:main] Standalone CLI: exercises native backup v1 create, verify, restore, storage metadata roundtrip, injected failure rollback and resumable readiness on a synthetic Docker PostgreSQL fixture; exit 0 only when the report passed flag is true.
+- [deploy/verify/fenced_restore_inspect.py:main] Fenced native restore probe run inside the verify container; reads env SBARBASE_FIXTURE_ID; exits 0 only when the full interruption and recovery matrix passes, else 1.
+- [deploy/verify/fenced_restore_inspect.py:main] Report carries scope native-fenced-production-cutover-and-recovery, source_sha256, commands, attempted_commands, service_doubles, cases, limitations, required_matrix, required_recovery_matrix and passed.
+- [deploy/verify/fenced_restore_inspect.py:main] SIGKILL matrix boundaries: environment stage-created, original-renamed, stage-renamed, files-aside, files-ready, data-ready, opened; storage stage-created, original-renamed, stage-renamed, data-ready, opened; recovery original-opened per scope.
+- [deploy/verify/fenced_restore_inspect.py:main] Case names: `native-environment-sigkill-<boundary>`, `native-storage-sigkill-<boundary>`, native-environment-recovery-sigkill-original-opened, native-storage-recovery-sigkill-original-opened, plus snapshot create, restore, storage and prepared refusal cases.
+- [deploy/verify/fenced_session_inspect.py:main] Retained session prerequisite probe; reads env SBARBASE_FIXTURE_ID; exits 0 only when all five database variant cases pass, else 1.
+- [deploy/verify/fenced_session_inspect.py:main] Report carries scope native-retained-session-archive-prerequisite, source_sha256, commands, cases, passed and failed_step; written to /evidence/report.json.
+- [deploy/verify/fenced_files_inspect.py:main] Standalone CLI: checks the native owned volume object tree script on a pinned Storage image: identity, sync, rename with reordered journal, refusal cases, identity bound remove; exit 0 only when passed.
+- [deploy/verify/fenced_files_inspect.py:SYNC_AUDIT] Node.js fs instrumentation source: wraps openSync, fsyncSync and renameSync, records sync and rename events, writes them to /tmp/fixture-sync-audit.json on process exit.
+
+### Native defaults, bootstrap and worker probes
+
+- [deploy/verify/native_defaults_inspect.py:main] Entry point with optional behavior callback and bootstrap, configured_effects flags; orchestrates observation, report and cleanup; returns 0 or 1.
+- [deploy/verify/native_defaults_inspect.py:ORIGINAL_ARTIFACT_PATHS] Six image artifact paths read via docker exec cat: entrypoint, migrate.sh, postgresql.conf, pg_net.conf, pg_cron.conf, supautils.conf.
+- [deploy/verify/native_defaults_inspect.py:admit_bootstrap_inspection] Parses docker inspect output: no stderr, trailing ] newline, exactly one JSON object, duplicate keys rejected; nonzero exit delegates to admit_absence.
+- [deploy/verify/native_defaults_inspect.py:admit_negative_authentication] Validates the negative psql control: exact FATAL line embedding the container IPv4, helper identity fixture-bootstrap-auth-2, returncode 2, empty stdout.
+- [deploy/verify/native_defaults_inspect.py:wait_original_ready] Polls postmaster.pid via docker exec cat until line 1 is 1 and line 8 is ready, then verifies /proc/1/comm; returns pid, comm, pid_file.
+- [deploy/verify/native_bootstrap_inspect.py:probe] probe(report, sql, native, db_id) fills report['bootstrap'] evidence and is invoked by native_defaults_inspect main via main(probe, bootstrap=True).
+- [deploy/verify/native_bootstrap_inspect.py:admit_installation_setup] Admits one installation effect: snapshots must carry exactly roles, memberships, databases, libraries, session_libraries, application_oid; installed must be version 0.20.4 owner supabase_admin; returns added roles.
+- [deploy/verify/native_bootstrap_inspect.py:identity_snapshot] Runs IDENTITY_SQL and returns parsed roles, memberships, databases, shared and session preload libraries and the postgres database oid.
+- [deploy/verify/native_bootstrap_inspect.py:configuration_snapshot] Runs CONFIGURATION_SQL over a pg_settings subset, pg_file_settings and pg_hba_file_rules; raises when any file setting or HBA rule row reports error.
+- [deploy/verify/native_bootstrap_inspect.py:original_configuration_frames] Re-reads final original config frames for phases bootstrap, effects-before, effects-after-setup, effects-pre-cleanup, effects-post-cleanup; compares bytes, stat metadata and symlink against retained reader artifacts.
+- [deploy/verify/native_worker_inspect.py:probe] Entry point: probe(report, sql, native, container, *, configured=False); dispatches to configured_probe when configured else legacy_probe.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] legacy_probe(report, sql, native, container): produces bounded native cron write and pg_net delivery evidence into report['worker_effects'] using a fixture HTTP container, cron job, worker fence and reopen.
+- [deploy/verify/native_worker_inspect.py:configured_probe] configured_probe(report, sql, native, container): phased configured effects probe with 90 second budget, cron provenance, preservation snapshots and guarded cleanup; writes report['worker_effects'].
+- [deploy/verify/native_worker_inspect.py:match_effect_sample] match_effect_sample(sample, fixture): returns bool: receipts cover expected tracked rows (exact set when job inactive), responses match rows one to one, queued is 0.
+- [deploy/verify/native_worker_inspect.py:exact, positive_oid, acl_set, native_acl_raw, strict_effect_sample, stable_effect_signature] Sample and grant validators: exact is canonical JSON equality using sorted-key dumps with allow_nan=False; positive_oid returns a value only if a decimal string without leading zero and at most 4294967295; acl_set validates canonical ACL grant shape and uniqueness into (grantor, grantee, privilege, grantable) tuples; native_acl_raw parses PostgreSQL ACL identifier strings into grant tuples via ACL_CODES; strict_effect_sample validates owned sample shapes and bounds and returns True only when matched and every run succeeded with end_time; stable_effect_signature is a sorted-key JSON string over rows, responses, receipts, runs, job, queued for stability comparisons.
+- [deploy/verify/native_worker_inspect.py:projection_rows] projection_rows(projection): validates projection field set, 1 MiB encoded size, per-kind row limits and unique OIDs; returns kind to oid-indexed rows dict.
+- [deploy/verify/native_worker_inspect.py:admit_cron_setup, _admit_cron_setup] admit_cron_setup first admits the setup witness via native_cron_provenance.admit_setup_witness, then _admit_cron_setup validates the closed pg_cron setup projection delta and returns the binding of cron namespace, extension, relation, routine and default ACL OIDs.
+- [deploy/verify/native_worker_inspect.py:admit_http_helper, admit_owned_table, admit_owned_projection] Admission helpers: admit_http_helper admits a docker inspect record against hard-wired identity and isolation limits (running=False requires status created); admit_owned_table admits the fixture table, its four columns and identity sequence metadata and returns value unchanged; admit_owned_projection admits projection deltas where absent mode demands zero residue and returns added relations or None.
+- [deploy/verify/native_worker_inspect.py:PROJECTION_LIMITS, TABLE_PRIVILEGES, ROUTINES, ROUTINE_ARGUMENT_IDENTITIES, CRON_RELATIONS, PROJECTION_SQL, ACL_CODES, OWNED_TABLE_SQL] Fixed admission data: per-kind catalog row caps (namespaces 128, relations 1024, routines 4096, extensions 128, default_acls 512, event_triggers 64); eight admitted table privileges SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN; seven pg_cron routine signatures with expected metadata and pg_get_function_identity_arguments strings; the seven admitted cron schema relations (job and job_run_details tables, jobid_seq and runid_seq sequences, three indexes); one-statement catalog projection SQL over one MVCC snapshot without LIMIT; per object kind privilege code maps for 'n', 'r', 'S', 'f'; SQL returning JSON metadata of public.fixture_worker_effects.
+- [deploy/verify/native_worker_inspect.py:__main__] Running as a script raises SystemExit(main(probe)) with main imported from native_defaults_inspect.
+- [deploy/verify/native_topology_inspect.py:probe] probe(report, sql, native, container) records report['topology'] and runs two cases: postgres-only pg_cron installation and a maintenance connection fence, worker drain and reopen.
+- [deploy/verify/native_configured_effects_inspect.py:probe] Configured effects probe: runs the bootstrap probe, then the worker probe with configured=True, on the same report, sql, native and container handles.
+- [deploy/verify/native_config_metadata_inspect.py:main] Reads SBARBASE_FIXTURE_ID, runs one read-only helper container from the pinned image executing SCRIPT, decodes stat metadata and writes report.json; exit 0 only when passed.
+- [deploy/verify/native_config_metadata_inspect.py:decode_metadata] Parses null-separated path, stat, link records, at most 65536 bytes and 70 records, rejecting duplicates; returns ordered records plus the inventory of regular .conf files.
+- [deploy/verify/native_config_metadata_inspect.py:SCRIPT] Embedded shell inventory script; emit() prints path, stat string and link target null-delimited, capping stat strings at 128 chars, and exits 41 to 50 on layout violations.
+- [deploy/verify/native_cron_provenance.py:ORIGINAL_IMAGE] Pinned provenance constants: original image sha256, upstream commit af61232a627931d1da9d392993780cecb6a472de, script path, script and body byte counts and sha256 digests, SQL limit 16384, metadata limit 512.
+- [deploy/verify/native_cron_provenance.py:oid, admit_file] oid is true for a decimal string oid between 1 and 4294967295; admit_file accepts bytes only when exactly 737 bytes with sha256 12169cf2fa48df164030dc0519594757b864e4ed1cb1417daeb3c29ec8fb1a8b.
+- [deploy/verify/native_cron_provenance.py:admit_sql] Validates exactly one grant_pg_cron_access hook and one issue_pg_cron_access trigger against identity snapshots and preserved projections, the hook body hash, session context and supautils settings.
+- [deploy/verify/native_cron_provenance.py:admit_setup_witness] Rechecks a recorded provenance record: scope, image id, upstream commit, file source re-encoded and rehashed, both phases re-parsed and canonicalized, and requires identical observations.
+- [deploy/verify/native_cron_provenance.py:observe_file] Inspects the database container with an Id and Image template, then reads the cron script via timeout-bounded docker exec as user 100:101; writes artifacts and record['file'].
+- [deploy/verify/native_cron_provenance.py:observe_sql] Runs the hook SQL for label before or setup, caps output at 16384 bytes, admits the parsed observation and writes the phase artifact; setup must equal before.
+- [deploy/verify/native_http_fixture.py:main] Serves HTTP on 0.0.0.0:8080; GET /events returns the marker and receipts, POST /fixture records receipts; requires env SBARBASE_FIXTURE_ID matching identity-[A-Za-z0-9-]+.
+- [deploy/verify/native_http_fixture.py:Server] Request queue size 8, per-connection socket timeout 2s, poll interval 0.2s; request logging is suppressed.
+
+### Configuration preservation and fixture subnets
+
+- [deploy/verify/native_config_preservation_inspect.py:REFERENCE, ORIGINALS, OVERRIDE_BYTES, STDOUT_LIMIT, DIAGNOSTICS, SCRIPTS] Fixed inputs: pinned image public.ecr.aws/supabase/postgres@sha256:b3bfedb107413abb3b8cb0d0874b0414a1dceb3d55bc0c778de6ad22d1f7dc86, the only admitted helper image; five preserved config files auto_explain.conf, custom_overrides.conf, generated_optimizations.conf, pg_cron.conf, pg_net.conf; exact override content `b"pg_net.username='supabase_admin'\n"` required to be 33 bytes on disk, with OVERRIDE naming the file zz-sbarbase-bootstrap.conf; capture ceilings stdout 256 KiB, stderr 64 KiB, frame metadata 64 KiB; diagnostics regex matching WARNING, ERROR, FATAL or PANIC lines in native stdout; dict of three embedded shell scripts baseline, seed, reader run via /bin/sh -ec inside admitted containers.
+- [deploy/verify/native_config_preservation_inspect.py:frame_commands, parse_meta] Builds the layout plus per-file frame shell command sequence for a phase, ending with an E|phase marker line; parses eight stat fields into a dict, validating numeric fields, and for originals enforces regular type, mode 644, uid 100, gid 101, nlink 1, size cap 16384.
+- [deploy/verify/native_config_preservation_inspect.py:decode_frames] Strictly parses one phase of framed helper output: layouts, per-file before and after metadata, content frames; returns frames with sha256, layouts, offsets.
+- [deploy/verify/native_config_preservation_inspect.py:decode_helper] Decodes helper stdout by role; baseline requires the od canonical marker; seed parses before phase, repeated layout bytes, after phase under a combined metadata ceiling.
+- [deploy/verify/native_config_preservation_inspect.py:compare_originals] Raises unless each original's bytes, sha256 and metadata match between a baseline phase and an observed phase.
+- [deploy/verify/native_config_preservation_inspect.py:bounded_capture] Runs a command with selectors, draining stdout and stderr under limits, optional stdin data, hard timeout; returns exit code, refusal reason, duration.
+- [deploy/verify/native_config_preservation_inspect.py:admit_native_result, admit_absence, admit_volume] Admission gates: admit_native_result raises on refusal, nonzero exit, any stderr, or a diagnostics regex match in stdout; admit_absence accepts only exact docker daemon not-found error text with exit 1 and stdout `b'[]\n'` for volume, network or container inspect; admit_volume requires Name match, local driver, no options, exactly one io.sbarbase.owner label, local scope.
+- [deploy/verify/native_config_preservation_inspect.py:expected_mounts, admit_container] Baseline role expects no mounts; other roles expect read-only /etc/postgresql-custom plus, for seed only, a writable TARGET volume; full docker inspect admission covers identity, owner label, user 100:101, /bin/sh entrypoint, disabled healthcheck, mounts, and exhaustive HostConfig isolation fields.
+- [deploy/verify/native_config_preservation_inspect.py:encode_public_argument, decode_public_argument] Encodes bytes as lines of one space plus two hex digits; decoding rejects noncanonical input by regex and roundtrip re-encoding.
+- [deploy/verify/native_config_preservation_inspect.py:helper_command, create_arguments] Builds /bin/sh -ec argv where seed requires exactly five baseline arguments with a configpreserve prefix and other roles take no baseline arguments; builds docker create argv with pull=never, owner label, network none, read-only, user 100:101, no-healthcheck, resource caps, cap-drop ALL, no-new-privileges, mounts, reference, helper command.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Main flow: refuse pre-existing names, admit image, create volumes and three helpers, capture framed phases, compare, clean up, write report; returns receipt or exit code.
+- [deploy/verify/native_config_preservation_inspect.py:BootstrapConfigReceipt] Frozen dataclass carrying fixture, owner, reference, image_id, source_sha256, volumes tuple, evidence_directory, phases_json bytes.
+- [deploy/verify/native_config_preservation_inspect.py:prepare_bootstrap_config] Verifies source_digest() equals the handed sha256, then runs _preserve with bootstrap_preparation and the outer deadlines.
+- [deploy/verify/native_config_preservation_inspect.py:main] CLI entry: reads SBARBASE_FIXTURE_ID, runs _preserve, prints a summary JSON object, returns 0 or 1.
+- [deploy/verify/fixture_subnet.py:POOL, MAX_NETWORKS] Dedicated fixture subnet pool constant 10.240.0.0/16; bound constants MAX_NETWORKS 256, MAX_ROUTES 4096, MAX_AGE 60.
+- [deploy/verify/fixture_subnet.py:unique_object, decode] Builds a dict from pairs and raises ValueError on duplicate keys, used as JSON object_pairs_hook; decodes strict UTF-8 JSON using unique_object to reject duplicate keys.
+- [deploy/verify/fixture_subnet.py:network_ids, excluded_networks, excluded_routes] Parses docker network IDs into a sorted list, validating 64 hex chars, uniqueness and the 256 cap; returns excluded IPv4 subnets parsed from docker network inspect JSON lines, one record per id; returns excluded IPv4 subnets from ip -j -4 route JSON, adding /32s for gateway and prefsrc addresses.
+- [deploy/verify/fixture_subnet.py:select_subnet] Returns the first free /28 inside POOL starting from a sha256(fixture) derived offset; raises ValueError when all candidates overlap.
+- [deploy/verify/fixture_subnet.py:admit_receipt] Validates and returns a subnet receipt with version, fixture, subnet, observed_monotonic and routes and networks digests.
+- [deploy/verify/fixture_subnet.py:observe] Observes docker networks and host routes, selects a subnet and returns the receipt; capture defaults to bounded_capture from native_config_preservation_inspect.
+- [deploy/verify/fixture_subnet.py:main] CLI takes a fixture identity and an owned evidence directory; prints the receipt JSON with sorted keys.
+
+### Factory startup preparation and guardian
+
+- [deploy/verify/native_factory_startup_inspect.py:image_id, absolute, pinned_factory] Predicates and lock validation: image_id is true for a string fully matching sha256: followed by 64 lowercase hex digits; absolute is true for an absolute ASCII printable path of length 2 to 1024 whose segments may not be empty, dot or dot-dot; pinned_factory validates a lock dict with exactly keys tag, id, digests, where digests must hold one reference ending @id, and returns that reference and id.
+- [deploy/verify/native_factory_startup_inspect.py:NativeProfile] Frozen dataclass input contract for an admitted source-bound image profile: images, uid, gid, directory and file paths, entrypoint and command tuples, disabled_health, docker_socket_source default /var/run/docker.sock.
+- [deploy/verify/native_factory_startup_inspect.py:NativeProfile.validate] Validates the profile against a pinned lock and returns self; enforces image and reference match, uid and gid ranges, path disjointness, control separation, provider key path, argument limits, health shape.
+- [deploy/verify/native_factory_startup_inspect.py:witness, guard_frame] witness validates a metadata dict of exactly nine non-negative int stat fields with mode 0o600, nlink 1, size 64 and returns a copy; guard_frame parses one ASCII JSON line as a verify frame: zero exit, empty stderr, at most 2048 bytes, unique fields, fixed keys, status MATERIAL_VERIFIED, operation verify, witness equals expected.
+- [deploy/verify/native_factory_startup_inspect.py:CreationLineage] Fresh-creation state machine for names `factory-<32 hex>-<1 to 32 lowercase letters>`: ordered methods precreate_absent, begin, created, cleanup_identity; never adopts an existing name.
+- [deploy/verify/native_factory_startup_inspect.py:CreationLineage.precreate_absent] Requires not attempted and no cid; accepts only quiet empty stdout and stderr with exit code 0 as absence evidence.
+- [deploy/verify/native_factory_startup_inspect.py:MaterialHandoff] Frozen dataclass: 32-hex run, four volume names factory-run-custom, credential, pgdata, runtime, key and password witnesses, two removed guard CIDs; owner and candidate_name properties.
+- [deploy/verify/native_factory_startup_inspect.py:MaterialHandoff.validate] Requires the exact volume namespace, witnesses owned by profile uid and gid, and two distinct identifier guard CIDs; returns self.
+- [deploy/verify/native_factory_startup_inspect.py:admit_volume_projection] Admits a volume inspect projection: driver local, Options null, only the io.sbarbase.owner label, and an empty consumer list.
+- [deploy/verify/native_factory_startup_inspect.py:mounts] Returns the four candidate volume mounts: key and credential read-only, data and runtime read-write, at the profile directories.
+- [deploy/verify/native_factory_startup_inspect.py:create_arguments] After renewed validations, builds docker create args for the candidate: pull never, network none, read-only, no healthcheck, cap-drop ALL, 512m memory, 1 cpu, pids 128, log none.
+- [deploy/verify/native_factory_startup_inspect.py:admit_created_candidate] Admits a created-state candidate projection: exact Id, Name, Image, State, User, Entrypoint, Cmd, Healthcheck, Labels, four mounts, a full HostConfig resource frame and Networks none.
+- [deploy/verify/native_factory_startup_inspect.py:preparation_receipt] Requires a candidate CID identifier and five admission booleans all true; returns a receipt with status STARTUP_MATERIAL_HANDOFF_ONLY, startup UNRUN, candidate_removed true.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker] Finite docker command boundary: total deadline, work deadline 60s earlier, 1 MiB output limit; per-command time caps of 10s cleanup or 20s work.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker.call] Runs one docker command in a new session with non-blocking pipes; enforces argument sizes, deadlines and byte budgets; refuses nonzero exit, any stderr or timeout.
+- [deploy/verify/native_factory_startup_inspect.py:IMAGE_PROJECTION, VOLUME_PROJECTION] docker inspect format templates producing JSON Id, Os, Architecture, RootFS, User, Entrypoint, Cmd, Healthcheck, Volumes for images and JSON Name, Driver, Options, Labels for volumes.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor] Explicit preparation executor over a BoundedDocker boundary; creates fresh volumes, helpers, material guards and a candidate, then removes it; never starts the candidate or accepts startup; accumulates a receipt.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.projection] Runs docker inspect with a template; raw output capped at 65536 bytes and JSON-parsed; each observation is appended to the receipt.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.renew_volume] Re-admits a volume projection and requires zero consuming containers via a docker ps volume filter.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.absence] Exact-name docker ps enumeration must return empty output; otherwise NAME_ALREADY_EXISTS refusal.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.helper] Full helper cycle: absence, create through the lineage, guardian intent, register and permit exchanges, attached start, wait exit 0, terminal re-admission, removal; returns stdout and cid.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.helper_admit] Admits a helper container projection against its create args: identity, image, user, entrypoint, cmd, labels, state, networks, HostConfig, healthcheck and mounts.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.remove_helper] Guardian-mediated removal: re-admission, removal and absence exchanges, docker rm, name and CID absence checks; cleanup mode raises GUARDIAN_OWNS_FAILURE_CLEANUP.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Full preparation: validates the source packet, creates four volumes, launches the guardian, runs source-check and seed helpers plus provision and guard pairs, creates and removes the candidate, renews volumes and images.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.remove_candidate] Re-admits the created candidate, performs guardian removal and absence exchanges, docker rm, then absence by name and by CID.
+- [deploy/verify/native_factory_startup_inspect.py:expected_host, expected_helper_projection, expected_candidate_projection] Expected HostConfig frame parameterized by helper, seed and guardian: memory 64 MiB helpers versus 512 MiB candidate, pids limit 32 guardian, 16 helper, 128 candidate; derives the expected container projections for a helper from its create args (including mounts, healthcheck choice and HostConfig) and for the candidate from the profile and handoff.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient] Guardian daemon lifecycle client; sequence-numbered fixed JSON controls exchanged via docker exec; methods launch, admit, finish, cancel; cleanup ownership stays with the guardian.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.exchange] Sends a sequence, operation, data JSON frame via docker exec of the guardian control script; the reply must be one line under 4096 bytes with status ACK; logged into the receipt.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.admit] Admits the guardian container projection, comparing everything except State against the expected frame, for created, running or exited states.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.launch] Creates the control volume and the guardian container (user 0:0, host docker socket bind, control volume mount), starts it, samples its clock, configures work and whole deadlines.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.finish] seal, read then release exchanges; requires a GUARD_COMPLETE frame listing exactly seven roles with pending false; waits exit 0, removes the guardian, records terminal ABSENT.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.cancel] Refuses when already ended; sends cancel with cleanup=True; this controller performs no fallback cleanup.
+- [deploy/verify/native_factory_startup_inspect.py:main] CLI with flags --prepare-only, --profile, --verifier-container, --evidence default /evidence/preparation.json; requires baked /opt/sbarbase execution; runs the executor, writes evidence, prints one status JSON, returns 0 or 1.
+- [deploy/verify/native_startup_guardian.py:CONTROL, ROLES, SHUTDOWN] Control directory constant /sbarbase-public-control where all guardian public records live; fixed serialized role order source-check, seed, key-provision, key-guard, password-provision, password-guard, candidate; reserve constants in seconds SHUTDOWN 10.0, CLEANUP 30.0, COMMAND 2.0, RUNTIME 20.0.
+- [deploy/verify/native_startup_guardian.py:finite, compose_deadlines, reserve_completion] finite(value) is true only for int or finite float and gates every clock value; compose_deadlines maps controller deadlines to work_end and cleanup_end and refuses non-finite clocks and non-ordered reserves; reserve_completion validates remaining seal/read/release stages (0 to 3) fit controller_end with stages*COMMAND plus 50s margin.
+- [deploy/verify/native_startup_guardian.py:public_write, public_read] Exclusive O_EXCL, O_NOFOLLOW, 0600, fsynced JSON record write, record capped at 131072 bytes; read of one single-line JSON record, regular file only, 131072 byte cap, nlink 1, duplicate fields refused.
+- [deploy/verify/native_startup_guardian.py:local_kill_reap, close_pipes] SIGKILLs the owned process group, reaps the leader and adopted same-group descendants before a deadline; closes captured stdin/stdout/stderr pipes where any close OSError is a refusal.
+- [deploy/verify/native_startup_guardian.py:SessionOwner] Owns detached child sessions: spawn, cleanup, bounded selector capture of stdout/stderr, and full shutdown.
+- [deploy/verify/native_startup_guardian.py:SocketBroker, LocalBroker] Broker client sending framed {argv, end, limit} JSON over a socket channel and decoding hex stdout/stderr replies; LocalBroker is a dependency-injected broker delegating capture to an owned SessionOwner for baked tests.
+- [deploy/verify/native_startup_guardian.py:GuardDocker] Broker-mediated docker CLI calls: 2s cap, 131072 byte output cap, cumulative 2097152 byte cap, exit 0, empty stderr; inspect and absent helpers.
+- [deploy/verify/native_startup_guardian.py:Guardian] Per-run guardian state machine over ROLES: configure, intent, register, permit, removal, absence, seal, read, release, cancel, tick, cleanup.
+- [deploy/verify/native_startup_guardian.py:control] Control client: writes message-N.json, polls reply-N.json for 1s, requires status ACK, prints reply JSON, returns 0.
+- [deploy/verify/native_startup_guardian.py:owned_reader, reader] Broker-captured run of this file in reader mode, output limited to 4096 bytes, single JSON line; reader mode reads CONTROL/sealed-frame.json, requires the exact GUARD_COMPLETE frame listing all ROLES, and reprints it.
+- [deploy/verify/native_startup_guardian.py:serve] Serve mode: reads an init frame from a passed descriptor, writes ready/observation/sealed-frame/reply/outcome records, loops over control messages.
+- [deploy/verify/native_startup_guardian.py:broker_command] Allowlist: the reader command; docker wait, rm, kill --signal=KILL, container inspect with pinned format, ps id/name filters; all else refused.
+- [deploy/verify/native_startup_guardian.py:establish_subreaper] Sets Linux PR_SET_CHILD_SUBREAPER (prctl 36, 1) on this process via ctypes.
+- [deploy/verify/native_startup_guardian.py:wrapper] Wrapper mode: spawns the serve child, executes allowlisted docker commands as owned sessions over a socketpair, owns all shutdown.
+- [deploy/verify/native_startup_guardian.py:main] CLI: modes wrapper, serve, control, reader; flags --run, --duration, --controller, --descriptor, --broker-descriptor, --message; return value is the exit code.
+- [deploy/verify/native_startup_contract.py:StartupRefusal] RuntimeError subclass: fixed public startup refusal code, without Docker or private OS exception content.
+- [deploy/verify/native_startup_contract.py:require] Raises StartupRefusal with the given reason when value is falsy.
+- [deploy/verify/native_startup_contract.py:identifier] True only for a str matching exactly 64 lowercase hex characters.
+- [deploy/verify/native_startup_contract.py:CONTAINER_PROJECTION] Docker inspect format template projecting container Id, Name, Image, State, User, Entrypoint, Cmd, Healthcheck, Labels, Mounts, HostConfig security and resource fields, network names.
+
+### Private SQL transport
+
+- [deploy/verify/private_psql_producer.py:NAMES, CLIENT] FIFO name tuple Q, R, E, C, S; psql binary path constant /nix/var/nix/profiles/default/bin/psql.
+- [deploy/verify/private_psql_producer.py:TransportRefusal, require] Exception carrying fixed public reasons only, where private bytes never enter exception text; require raises TransportRefusal with the fixed reason when the value is falsy.
+- [deploy/verify/private_psql_producer.py:signature, bind_ascii] signature returns a stat identity tuple (dev, ino, file type, uid, gid, permission bits, nlink); bind_ascii encodes 1 to 512 printable ASCII bytes into a hex-escaped single-quoted literal and refuses all other input.
+- [deploy/verify/private_psql_producer.py:Selector] Frozen dataclass: identifier 0 to 999, profile 1 or 2, kind MUST_TRUE_INVARIANT or CLOSED_OBJECT_STATE, prefix and suffix bytes, parameter flag; encode() builds the payload.
+- [deploy/verify/private_psql_producer.py:Selector.encode] Parameterized selectors bind the value with bind_ascii; others require value None; the payload must be 1 to 8192 bytes.
+- [deploy/verify/private_psql_producer.py:Namespace] Wraps a caller-owned root fd: requires an empty directory uid 100 gid 101 mode 0o700, creates five 0o600 FIFOs; members, snapshot, renew, open methods.
+- [deploy/verify/private_psql_producer.py:Namespace.open] Opens one FIFO endpoint with per-name allowed flags plus O_NONBLOCK, O_CLOEXEC, O_NOFOLLOW; the fd signature must match the witness and be non-inheritable.
+- [deploy/verify/private_psql_producer.py:Control] S-wire frame state machine: READY V2, START, OPENED, DONE with six-digit sequence, STOPPED, DRIVER_EXIT; strict ordering, sequences 1 to 256.
+- [deploy/verify/private_psql_producer.py:Control.feed] Consumes bytes one at a time; only newline and printable ASCII allowed; buffer under 128 bytes; unknown or out-of-order frames fail permanently.
+- [deploy/verify/private_psql_producer.py:close_all, TransferBudget] close_all attempts every owned close once and refuses when any close fails; TransferBudget is a byte ledger with request sequence 1 to 256, per-channel counters, run total and lifecycle total.
+- [deploy/verify/private_psql_producer.py:TransferBudget.record] Caps per channel: Q 8192, R 16, E 4096, C 128, S 512; request total 16384; run total 262144; lifecycle total 1024 on C and S only; E must record zero.
+- [deploy/verify/private_request_pump.py:Handoff, Completion, DriverCompletion, Outcome, Mailbox] Frozen dataclass proofs: Handoff of six booleans (runtime_bound, namespace_exclusive, selector_manifest_bound, lineage_bound, collector_bound, outer_guardian_bound) where the Pump requires every value True; Completion with sequence, selector, profile, monitor_status, monitor_reaped, client_reaped, exec_only_lineage, diagnostics_quiet; DriverCompletion with status, driver_reaped, exact_lineage, diagnostics_quiet; Outcome with sequence and classification VERIFIED or ABSENT; Mailbox holding one completion and one driver proof snapshot where publication and evidence truth stay external obligations and no private bytes, errors, names or argv are stored.
+- [deploy/verify/private_request_pump.py:Pump] Finite H-side pump over Namespace FIFOs; only ready, request and stop are operational entry points; their exception boundaries abort and latch all transport state.
+- [deploy/verify/private_request_pump.py:Pump.__init__] Validates namespace, all-True handoff, mailbox, manifest of 1 to 256 unique Selectors, finite deadlines with setup_started <= now < whole; opens S read, S write and C read-write handles.
+- [deploy/verify/private_request_pump.py:Pump.ready] Within the setup deadline (start plus 2s): polls S until READY V2, drains control, closes the S boot handle, renews the namespace.
+- [deploy/verify/private_request_pump.py:Pump.request] One request within min(origin plus 5s, whole): drain control, begin sequence, renew namespace, publish the REQ frame, feed Q with bounded retries, read the scalar, return an Outcome.
+- [deploy/verify/private_request_pump.py:Pump.stop] Publishes STOP, waits for STOPPED, DRIVER_EXIT and a mailbox DriverCompletion with status 0, closes all handles, renews the namespace, returns a fixed status string.
+- [deploy/verify/private_request_pump.py:Pump.completion_ok] Validates the mailbox Completion against the current sequence; stale proofs return False, mismatched proofs refuse; requires monitor_status 0 and every boolean flag True.
+- [deploy/verify/private_request_pump.py:Pump.abort] Latches failure, fails namespace, control and budget, closes the poller and all handles, records uncertain fds as evidence only.
+- [deploy/verify/private_request_pump.py:Pump.publish_control] Writes one frame to the C FIFO; requires PIPE_BUF at least the frame length and a full single write; never retransmits a tail.
+- [deploy/verify/private_request_pump.py:Pump.remaining] Computes the remaining per-channel byte budget from TransferBudget caps and totals.
+- [deploy/verify/private_request_pump.py:Pump.control_read] Non-blocking read of S; an empty read is EOF only while stopping with STOPPED and DRIVER_EXIT already seen; unregisters the closed FIFO from the poller.
+
+### Frozen reference metadata
+
+- [deploy/verify/reference_bundle.py:REPOSITORY, CORE_HASH, PLATFORMS, AUXILIARY] Pinned upstream identity constants: repository https://github.com/supabase/supabase, commit 564eab8ad7840b13324f68b1bfac074ef8d51c21, tag self-hosted/v0.8.2, tag object 47111f95a43ffcc20ab288e29c48ce0b80174bd6; pinned sha256 of docker/docker-compose.yml 8ba18fd43e9afba90e8287c8e8afc4bdda1e38d2228e57ff660968bb550da054; required image platforms linux/amd64 and linux/arm64; pin map of five non-Compose YAML service configurations (envoy cds, envoy, lds.template, kong.yml, vector.yml) to sha256 digests.
+- [deploy/verify/reference_bundle.py:Refusal, canonical, sha, valid_digest] ValueError subclass raised for every verification refusal in this module; sorted-key, compact, ASCII JSON encoding as bytes; sha256 hexdigest; valid_digest requires a full sha256:[0-9a-f]{64} digest string and returns it.
+- [deploy/verify/reference_bundle.py:run] Runs a subprocess with a scrubbed env, 120s timeout, captured output; stderr becomes a Refusal unless collected as diagnostics.
+- [deploy/verify/reference_bundle.py:source] Verifies the pinned tag remotely, blob:none fetches COMMIT, binds every checkout byte to its git blob sha1; returns checkout path and inventory rows.
+- [deploy/verify/reference_bundle.py:compose_inventory] Native docker compose config inventory: per-document services and images, auxiliary classification, unresolved-ref and build-only errors, model hashes.
+- [deploy/verify/reference_bundle.py:inspect_image] buildx imagetools inspection of root manifest, raw bytes and per-platform manifests and configs, checksum-bound; pinned digest must match the registry.
+- [deploy/verify/reference_bundle.py:packet_errors] Structural validator of a freeze or verify packet: schema 1, pinned identity, file proofs, compose inventory, per-image manifest bindings; returns an error list.
+- [deploy/verify/reference_bundle.py:main] CLI: freeze (--output) or verify (--bundle, --output); writes a result JSON file, prints status JSON, exits 1 on any error.
+- [deploy/verify/reference_supplement.py:COMMIT, TREE, REFERENCE, BASELINE, PLATFORMS, URL] Pinned reference Git commit SHA 564eab8ad7840b13324f68b1bfac074ef8d51c21 and pinned root Git tree SHA 8d5b6befca58030fd783d7fdad0b97ad6d5bced0 that every verified commit object must resolve to; constant dict of repository URL, tag self-hosted/v0.8.2, commit and tag_object that packets must equal exactly; expected sha256 hex of the original baseline packet bytes; required platform tuple exactly linux/amd64 and linux/arm64; codeload tar.gz download URL built from COMMIT, the sole network endpoint.
+- [deploy/verify/reference_supplement.py:LIMITS, STATES] Budget constants: 1 request, 64MiB archive, 512MiB expanded, 16MiB file, 50000 entries, 128MiB disk, 90s wall, 10s socket; fixed proof-state map where only source_inventory is verified and working tree, build, runtime, security, acceptance, production stay unproven or unrun.
+- [deploy/verify/reference_supplement.py:Refusal, sha, canonical, require, keys, integer] ValueError subclass raised for every validation, identity or budget failure; sha256 hexdigest of bytes; canonical JSON encoding with sorted keys, compact separators, UTF-8 bytes; require raises Refusal(reason) when the condition is false; keys requires a dict whose key set exactly equals the expected set; integer requires a plain int within bounds, default 1 to 512MiB, and returns the value.
+- [deploy/verify/reference_supplement.py:relative, read_regular, own_directory, write_owned, decode] relative validates safe relative paths (str, no backslash or NUL, no absolute, dot, dotdot or .git components, max 1024 bytes and 64 segments); read_regular walks components with O_NOFOLLOW from the root and requires a single-link regular file within size budget whose stat is stable across the read; own_directory creates a mode 0700 leaf directory after an O_NOFOLLOW walk and returns an open directory fd; write_owned creates a 0600 O_EXCL, O_NOFOLLOW file in a directory fd and writes bytes; decode is a strict JSON loader rejecting duplicate keys, floats and nonfinite constants.
+- [deploy/verify/reference_supplement.py:artifact, descriptor, git_hash] artifact validates a path, bytes, sha256 descriptor, reads the file under root, requires length and hash match (default max 4MiB) and returns raw bytes; descriptor builds a path, bytes, sha256 descriptor for raw bytes; git_hash computes a Git object id as sha1 over kind, byte length, NUL header plus body.
+- [deploy/verify/reference_supplement.py:commit_tree, inventory_tree, archive_inventory] commit_tree requires the commit object sha1 equals expected and the first line is tree plus 40 hex; inventory_tree rebuilds a Git tree hash from file rows, rejecting file used as directory, duplicate paths, modes outside 100644, 100755, 120000 and non-40-hex blob ids; archive_inventory streams the tar.gz fully in memory under limits, checks root prefix, entry budgets, relative symlinks, clean modes, directory subset and full tree identity, and returns sorted file rows.
+- [deploy/verify/reference_supplement.py:baseline, verify_source] baseline reads a packet file, requires its sha256 equals BASELINE and returns decoded JSON; verify_source verifies a source packet: schema 1, fixed reference, baseline, states and gaps, archive and commit artifacts, pinned tree, inventory equality; returns the packet.
+- [deploy/verify/reference_supplement.py:media_type, string_map, raw_descriptor, raw_document, verify_image] media_type requires an RFC-style type/subtype token string; string_map requires a dict mapping str to str for annotations; raw_descriptor validates an OCI image descriptor (mediaType, digest, size, annotations, artifactType, urls, data, platform) without fetching referenced content; raw_document validates an OCI or Docker index or manifest document (schemaVersion 2, allowed media types, no mixed index and manifest keys, valid child descriptors); verify_image verifies one image row against the frozen original: same reference, exact platforms, unverified provenance, root and per-platform manifest and config digest identity.
+- [deploy/verify/reference_supplement.py:verify_supplement] Verifies the supplement packet: schema 1, reference, baseline artifact, re-verified source, image set equality, fixed states, gate metadata; returns a summary dict.
+- [deploy/verify/reference_supplement.py:make_source] Builds the source packet dict (schema, reference, baseline, limits, archive and commit descriptors, files, states, gaps) after checking the pinned tree.
+- [deploy/verify/reference_supplement.py:NoRedirect] urllib redirect handler whose redirect_request raises Refusal, banning all HTTP redirects.
+- [deploy/verify/reference_supplement.py:_collect_source] Single-request bounded download of URL into an owned directory, writing declaration.json, source.tar.gz, commit.raw and source.json, or refusal artifacts on failure; returns a summary.
+- [deploy/verify/reference_supplement.py:wall_budget] Context manager installing a SIGALRM ITIMER_REAL timer that raises Refusal on expiry; refuses pre-existing timers and restores the prior handler.
+- [deploy/verify/reference_supplement.py:collect_source] Loads the budget JSON, requires exact LIMITS keys and values at or below LIMITS, runs collection under the wall budget.
+- [deploy/verify/reference_supplement.py:main] CLI subcommands: collect-source (--commit-object --output --budget), verify-source (--packet), verify-supplement (--packet --gate metadata or distribution, default metadata), contract; prints one JSON line.
+
+## Invariants
+
+- [deploy/verify/backup_workflow_inspect.py:main] SBARBASE_FIXTURE_ID must fullmatch identity-[A-Za-z0-9-]+ else ValueError; all fixture Docker resource names derive from it.
+- [deploy/verify/backup_workflow_inspect.py:native] Any stderr containing warning, or nonzero exit when check is set, raises immediately; every command, exit code and stderr is recorded in the report.
+- [deploy/verify/backup_workflow_inspect.py:guard_database] docker exec may only target the fixture db container and only run psql, pg_dump or pg_restore.
+- [deploy/verify/backup_workflow_inspect.py:backup_run] Every backup docker argv is allowlisted: image inspect only locked references, inspect only fixture resources, stop only declared services, helper run requires --pull=never, network none, objects volume mount.
+- [deploy/verify/backup_workflow_inspect.py:backup_run] Helper containers are capped at 64 per run; each runs with cap-drop ALL, no-new-privileges, pids limit 128, memory swap 256m.
+- [deploy/verify/backup_workflow_inspect.py:backup_run] During the concurrent write case a pg_dump without --snapshot is refused; injected pg_restore failure proceeds only when the renamed previous database exists and the live one is absent.
+- [deploy/verify/backup_workflow_inspect.py:main] Created archives must contain exactly database.dump, objects.tar, manifest.json, directory mode 0700, members 0600; manifest version 1 counts and image pins must match.
+- [deploy/verify/backup_workflow_inspect.py:main] Injected native pg_restore or tar failure must roll back rows, files and database properties and must not write a restore success record.
+- [deploy/verify/backup_workflow_inspect.py:main] A readiness failure leaves a private 0600 checkpoint with status readiness-pending bound to the container id and actual database OID.
+- [deploy/verify/backup_workflow_inspect.py:main] While a pending checkpoint exists, restore, restore_storage, discard_previous, discard_previous_storage and prune must refuse without issuing any Docker command.
+- [deploy/verify/backup_workflow_inspect.py:main] complete_restore must not replay pg_restore, pg_dump, docker run or docker stop; repeated completed retry must not restart services or erase post-cutover writes.
+- [deploy/verify/backup_workflow_inspect.py:main] Cleanup removes container, network and volume only after verifying the io.sbarbase.owner label; cleanup failure marks the report failed and returns exit 1.
+- [deploy/verify/capability_registry.py:safe_file] Any symlink component, traversal segment, backslash or non regular file is a Refusal; every path read goes through it.
+- [deploy/verify/capability_registry.py:read_json] Duplicate JSON keys and nonfinite JSON numbers are refused everywhere JSON is read.
+- [deploy/verify/capability_registry.py:source_identity] Source directories must be regular and non symlink; no symlink may appear in the inventory; __pycache__, proof directory, lab/mfa-browser/node_modules and .pyc files are excluded.
+- [deploy/verify/capability_registry.py:load_registry] Registry must be schema version 1 with algorithm sbarbase-public-source-v1, pinned to supabase self-hosted/v0.8.2 commit 564eab8ad7840b13324f68b1bfac074ef8d51c21, version equal to package.json.
+- [deploy/verify/capability_registry.py:load_registry] Every capability lists exactly the three placements; implemented placements need non empty sources; placements need unique tests covering both acceptance and production gates.
+- [deploy/verify/capability_registry.py:load_registry] SB-13a acceptance tests must equal NATIVE_ADMISSION_TESTS exactly; full slice capabilities must carry their exact FULL_SLICE_TESTS acceptance inventory.
+- [deploy/verify/capability_registry.py:load_registry] Non runtime tests cannot accept runtime capabilities except SB-01 acceptance; runtime tests may not use lab/test_ runners; fixtures must be a non empty REQUIRED_BINDINGS subset.
+- [deploy/verify/capability_registry.py:load_registry] History entries must reference the existing ledger path with a resolvable pointer starting with /.
+- [deploy/verify/capability_registry.py:verify_proof] Proof files must live under deploy/capabilities/proof; scope, source identity, registry, bindings, reference and host profile must match the placement.
+- [deploy/verify/capability_registry.py:verify_proof] Evidence window: observed <= now < expires, and expires at most 30 days after observed; stale or future evidence refused.
+- [deploy/verify/capability_registry.py:verify_proof] Reported tests must match the required gate inventory exactly; each needs outcome passed, exit code 0, at least one assertion, zero failures, errors and skipped.
+- [deploy/verify/capability_registry.py:verify_proof] Raw logs must be unique, under the proof directory, non empty and sha256 matching; the raw observation JSON must equal the record derived from the proof.
+- [deploy/verify/capability_registry.py:check] Claimed gate state without valid proof is an error; production acceptance requires acceptance accepted; acceptance requires implementation state implemented.
+- [deploy/verify/capability_registry.py:check] Source identity is recomputed after verification; any change marks every row unproven and adds a refusal.
+- [deploy/verify/capability_registry.py:main] --capability and --placement must be given together or not at all; unknown selections are refused by check.
+- [deploy/verify/data_tools_inspect.py:main] Fixture id must fullmatch identity-[A-Za-z0-9-]+; docker transports allowlist inspect, run, rm and exec targets; any unexpected operation raises.
+- [deploy/verify/data_tools_inspect.py:main] The imported Source must return exact fixture rows and refuse writes with a read-only error; backup.preflight must bind the real database container id.
+- [deploy/verify/data_tools_inspect.py:main] A missing objects volume must refuse the helper without attempting docker run; cleanup verifies owner labels before removing containers, network and volume.
+- [deploy/verify/durable_identity_inspect.py:transport] docker run is allowed only in the create stage with the exact fixture name; start and rm only in the reuse stage on known ids; ps is filtered by the owner label.
+- [deploy/verify/durable_identity_inspect.py:main] Launch refusals must match exact messages: Runtime drift requires explicit reconciliation, Runtime resource ownership collision; refusals must not dispatch run, start or rm.
+- [deploy/verify/durable_identity_inspect.py:main] Relaunching a retained fixture must return the same container id with created False; created containers must bind the pinned reference and daemon image id.
+- [deploy/verify/fenced_files_inspect.py:native] Any stderr on a checked command, or a warning, is a refusal; TREE_SCRIPT arguments are logged only as sha256 placeholders.
+- [deploy/verify/fenced_files_inspect.py:tree] A refused tree operation must exit 1 with exactly Object tree identity operation refused on stderr and empty stdout.
+- [deploy/verify/fenced_files_inspect.py:main] Volume and container admission verify name, owner label, pinned image id and running state before any tree operation.
+- [deploy/verify/fenced_files_inspect.py:main] Rename must fsync both parent directories after the move; symlinks and traversal are refused; stale content, replaced inode, existing target and foreign journal keys are refused without mutation.
+- [deploy/verify/fenced_restore_inspect.py:main] Fixture id must fullmatch identity-[A-Za-z0-9-]+; the probe aborts when SBARBASE_FENCED_BOUNDARIES is set.
+- [deploy/verify/fenced_restore_inspect.py:native] Raises on any stderr containing warning and on nonzero exit when check; every command runs with a 60 second timeout.
+- [deploy/verify/fenced_restore_inspect.py:guard_database] docker exec commands must target the fixture db container and only run psql, pg_dump or pg_restore.
+- [deploy/verify/fenced_restore_inspect.py:backup_run] Docker operations are allowlisted: image inspect only pinned references, container inspect only db and storage containers, volume inspect only the objects volume; service name stops are simulated, not executed.
+- [deploy/verify/fenced_restore_inspect.py:backup_run] Helper docker run must use --pull=never, the storage reference, --network none and the objects volume; the helper count is capped at 128; injected helpers get cap-drop ALL, no-new-privileges, pids-limit 128 and memory-swap 256m.
+- [deploy/verify/fenced_restore_inspect.py:backup_run] pg_dump inside the concurrent write window must carry --snapshot=; an after-export row commits without changing snapshot table counts.
+- [deploy/verify/fenced_restore_inspect.py:backup_run] pg_restore failure injection needs the exact renamed previous database, absent live database and a nonzero native exit on the invalid archive; generated archive SQL is capped at 1 MiB.
+- [deploy/verify/fenced_restore_inspect.py:main] Each forked actor must SIGSTOP itself at its boundary within 180 seconds; the parent requires SIGSTOP delivery then SIGKILL as terminating signal and merges actor report slices.
+- [deploy/verify/fenced_restore_inspect.py:main] restore-status must leave durable state files byte identical and report the exact command `python3 lab/backup.py recover-restore <scope> <archive> <stamp>`.
+- [deploy/verify/fenced_restore_inspect.py:main] recover-restore must exit 0 with the `restore recovery completed for <scope>: ` prefix; a repeat run reports rolled-back without destructive replay or writer stop.
+- [deploy/verify/fenced_restore_inspect.py:main] Fenced databases must refuse every writer with `not currently accepting connections`; held writers must drain and their diagnostic must contain the native termination message without warnings.
+- [deploy/verify/fenced_restore_inspect.py:main] Neighbor sentinel stays unchanged and writable; recovery restores exact original rows, objects and database OID, or preserves post-open writes at the opened boundary.
+- [deploy/verify/fenced_restore_inspect.py:main] Prepared transactions must refuse both environment and storage restore before any mutation or writer lifecycle change.
+- [deploy/verify/fenced_restore_inspect.py:main] Manifest must be version 1 with exact counts and pinned images; archive members exactly database.dump, objects.tar, manifest.json; permissions 0700 directory and 0600 files.
+- [deploy/verify/fenced_restore_inspect.py:main] Observed SIGKILL and recovery case sets must equal the required matrices exactly or the report fails.
+- [deploy/verify/fenced_restore_inspect.py:main] Cleanup removes containers only after verifying the io.sbarbase.owner label matches the fixture owner; any cleanup failure marks the report not passed.
+- [deploy/verify/fenced_restore_inspect.py:main] PostgreSQL readiness deadline is 30 seconds at 0.2 second polls; fixture databases get CONNECTION LIMIT 7 and all PUBLIC rights revoked.
+- [deploy/verify/fenced_restore_inspect.py:main] Error capture keeps at most 8 chained exceptions truncated to 4096 chars; journals and checkpoints only regular non-symlink state files of at most 65536 bytes.
+- [deploy/verify/fenced_restore_inspect.py:start_services] Start, health and storage doubles accept only the fixture environment or the double://storage address, recording synthetic lifecycle events.
+- [deploy/verify/fenced_session_inspect.py:main] Fixture id must match the identity regex; native() rejects stderr warnings or nonzero exit; the container must match pinned image id, name and owner label with a 30 second readiness deadline.
+- [deploy/verify/fenced_session_inspect.py:main] pg_nextoid must return a number from 16384 to 4294967295; the staged CREATE binds it exactly and an OID collision must fail with the exact daemon error leaving databases intact.
+- [deploy/verify/fenced_session_inspect.py:main] The held session retains one backend pid across fencing, replay and metadata; new stage connections are refused; after close the stage has zero sessions, datallowconn false and no prepared transactions.
+- [deploy/verify/fenced_session_inspect.py:main] Stage identity files use exclusive create, chmod 0600 and fsync of file and directory; replayed archives must reproduce expected contents and database properties exactly.
+- [deploy/verify/fixture_subnet.py:network_ids] Id inventory must be non-empty, unique, at most 256 lines, each a 64 hex char id.
+- [deploy/verify/fixture_subnet.py:excluded_networks] Records must match the id count with exact keys, unique known ids, allowed drivers, default IPAM and at most 16 configs with string Subnet; host and null drivers may have none.
+- [deploy/verify/fixture_subnet.py:excluded_routes] Route inventory must be non-empty and at most 4096; multipath and nexthops are rejected; destinations, gateways and prefsrc must be IPv4.
+- [deploy/verify/fixture_subnet.py:admit_receipt] Receipt is capped at 2048 chars with exact key set, integer version 1, matching fixture, canonical /28 inside POOL, age 0 to 60 seconds and 64 hex digests.
+- [deploy/verify/fixture_subnet.py:select_subnet] Fixture must match the identity regex; the /28 scan spans 4096 candidates and pool exhaustion raises.
+- [deploy/verify/fixture_subnet.py:observe] Overall 15 second deadline; per command 5 seconds, 1 MiB stdout and 16 KiB stderr caps; nonzero exit, stderr or refusal raises; inventories must be stable between reads.
+- [deploy/verify/identity-run.sh:endpoint] Requires a local unix Docker endpoint from DOCKER_CONTEXT, DOCKER_HOST or the current context; a non unix endpoint or missing socket exits 1.
+- [deploy/verify/identity-run.sh:bootstrap_inspect] Fallback removal requires byte exact present-state inspect output and absence confirmation with exact daemon error text; any mismatch marks the bootstrap unsafe.
+- [deploy/verify/identity-run.sh:cleanup] configpreserve helpers and config volumes are removed only when the io.sbarbase.owner label equals `sbarbase-fixture-$run`; the worker-http child image must be a 64 hex sha256 digest.
+- [deploy/verify/image_identity_inspect.py:main] Daemon must be linux with a non empty id; images admitted only by exact immutable reference through local inspect; tampered Id or RepoDigests records must raise IdentityError; absence must be recognized.
+- [deploy/verify/Dockerfile:RUN] Bases are digest pinned; the ca-certificates deb is checksum verified and apt pinned to the snapshot; node must be 22.6 or newer; bun installs with --frozen-lockfile.
+- [deploy/verify/lifecycle_checks.py:main] Refuses to run unless env SBARBASE_LIFECYCLE_ROLE equals assigned.
+- [deploy/verify/lifecycle_checks.py:main] docker-host must start with unix:/// but not unix://// with no .. path parts; output directory is created exist_ok=False under a fresh uuid4 run id.
+- [deploy/verify/lifecycle_checks.py:main] source_digest is recomputed after checks and must equal the initial digest or the run fails.
+- [deploy/verify/lifecycle_checks.py:outer_identity] Verifier containers must match exactly: 64-hex id, name, image id, entrypoint, cmd, three labels, init, network none, 512 MiB memory, 0.5 cpu, 128 pids, CapDrop ALL, no-new-privileges, no ports, exact optional socket mount.
+- [deploy/verify/lifecycle_checks.py:execute] Start attach times out at 540s; on timeout the container is stopped with --time 5, a failed stop raises, evidence is copied and exit code 124 is synthesized.
+- [deploy/verify/lifecycle_checks.py:execute] bun parser: exactly one pass line, fail count 0, no skip or todo; unittest parser: one Ran line, OK, no skipped= substring.
+- [deploy/verify/lifecycle_checks.py:execute] json parser: total, failed, skipped must be ints with failed and skipped zero and total positive; exit parser rejects error TS or warning text; expected_count must equal parsed total.
+- [deploy/verify/lifecycle_checks.py:execute] A check passes only when its parser admits it and start returncode equals inspected ExitCode equals 0.
+- [deploy/verify/lifecycle_checks.py:reconcile_helpers] Cleanup requires the actual-resources ledger with a 36-hex installation id; only resources labeled io.sbarbase.owner=sbarbase-lifecycle with matching installation, environment, resource and role labels and no retained or recovery label may be removed; foreign refused; volume rm never forced.
+- [deploy/verify/lifecycle_checks.py:main] Image removal is skipped while any cleanup entry is preserved_for_reconciliation; a present image must carry owner and verifier labels and the recorded id before docker image rm; absence is proven by listing.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Fixture id must match identity-[A-Za-z0-9-]+; the defaults network must be internal, named fixture-defaults-net and carry the owner label.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Original image must preload exactly pg_stat_statements, pgaudit, plpgsql, plpgsql_check, pg_cron, pg_net, pgsodium, auto_explain, pg_tle, plan_filter, supabase_vault, with session preload supautils.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Roles postgres and supabase_admin must exist, supabase_admin must be superuser, and bootstrap pg_net.username must be supabase_admin sourced from zz-sbarbase-bootstrap.conf.
+- [deploy/verify/native_bootstrap_inspect.py:probe] pg_net default and installed version must be 0.20.4 owned by supabase_admin, whether pre-existing or newly created.
+- [deploy/verify/native_bootstrap_inspect.py:admit_installation_setup] Prior roles must never change or vanish; non-role inventory must be unchanged; an existing installation forbids any delta; a new install adds exactly supabase_functions_admin with fixed attributes and connlimit -1.
+- [deploy/verify/native_bootstrap_inspect.py:wait_worker] Worker admission polls every 0.2s within a 12s deadline for exactly one pg_net worker row with expected user, database postgres, application oid and, when given, a different pid.
+- [deploy/verify/native_bootstrap_inspect.py:probe] The bootstrap override must be a regular file, mode 644, uid 100 gid 101, size 33, nlink 1, byte-identical right before unlink.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Active hba_file must be /etc/postgresql/pg_hba.conf; after worker restart pg_net.username must return to postgres from pg_net.conf without pending restart.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Identity snapshots after the identity transition, warm restart and authentication must be JSON-equal to the post-install snapshot.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Warm restart must preserve container id, image, entrypoint and cmd; warm configuration must equal final configuration.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Database container must attach only to the fixture network with a usable unicast IPv4 whose NetworkID matches.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Auth helpers admitted only with exact limits: read-only rootfs, user 10001:10001, 64 MiB memory, 0.25 cpu, 16 pids, CapDrop ALL, no-new-privileges, tmpfs /tmp only, psql entrypoint, fixture network only.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Positive helper must print supabase_admin|postgres; negative helper must fail with the exact expected password failure stderr line; terminal ExitCode must equal start returncode and state must not be running.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Helper cleanup admits recognized absence or rechecks name, image, owner label and 64-hex id before docker rm -f; any failed cleanup raises when the probe itself had not failed.
+- [deploy/verify/native_config_metadata_inspect.py:main] The /evidence directory must be created empty; any preexisting entry fails the run.
+- [deploy/verify/native_config_metadata_inspect.py:native] Any nonzero exit, any stderr, or WARNING, ERROR, FATAL, PANIC diagnostics in stdout raises; commands are capped at 60 seconds.
+- [deploy/verify/native_config_metadata_inspect.py:main] Helper admission requires exact isolation: network none, read-only rootfs, user 10001:10001, no healthcheck, mounts, ports, devices or tmpfs, 64 MiB memory, 0.25 cpu, 16 pids, CapDrop ALL, SecurityOpt exactly no-new-privileges, created status.
+- [deploy/verify/native_config_metadata_inspect.py:SCRIPT] Shell exit codes 41 to 50 flag oversized stat strings, non-directory parents, wrong link target, a present temp file, more than 64 entries, unsafe basenames, non-regular files or an empty inventory.
+- [deploy/verify/native_config_metadata_inspect.py:decode_metadata] Record order is fixed: four literal directories, the conf.d symlink to /etc/postgresql/postgresql.conf.d, the absent temp path, then 1 to 64 regular .conf files with basenames free of secret, key or password.
+- [deploy/verify/native_config_metadata_inspect.py:main] Helper terminal state must be exited with code 0, not OOM-killed and without error; the admitted image must declare no anonymous volumes.
+- [deploy/verify/native_cron_provenance.py:admit_sql] Exactly one hook and one trigger; the hook is grant_pg_cron_access in extensions, plpgsql, not security definer, owned by superuser supabase_admin; the body is 1194 bytes with a fixed sha256.
+- [deploy/verify/native_cron_provenance.py:admit_sql] Trigger issue_pg_cron_access fires on ddl_command_end, enabled O, targets the hook oid, tags CREATE EXTENSION, and must equal the preserved projection.
+- [deploy/verify/native_cron_provenance.py:admit_sql] current_user and session_user must be supabase_admin; the scripts path and superuser setting are fixed; the privileged list stays within 4096 bytes as 1 to 128 unique lowercase tokens including pg_cron.
+- [deploy/verify/native_cron_provenance.py:observe_file] Container id must be 64-hex and inspect must show Image equal to ORIGINAL_IMAGE before the read; metadata output is capped at 512 bytes.
+- [deploy/verify/native_cron_provenance.py:observe_sql] Labels are limited to before and setup, duplicates refused, setup needs a validated before, output capped at 16384 bytes, and both phases must stay identical.
+- [deploy/verify/native_cron_provenance.py:admit_setup_witness] Recorded success is not trusted: sources are re-encoded, length and sha256 rechecked for the file and both phases, and parsed JSON must canonicalize to the recorded observation.
+- [deploy/verify/native_configured_effects_inspect.py:probe] Cron and HTTP effects may run only after bootstrap passed and every helper_cleanup entry passed.
+- [deploy/verify/native_defaults_inspect.py:main] configured_effects=True requires bootstrap=True.
+- [deploy/verify/native_defaults_inspect.py:main] Fixture identity regex enforced; /evidence must exist and be empty before starting.
+- [deploy/verify/native_defaults_inspect.py:main] Image contract: Entrypoint docker-entrypoint.sh, Cmd postgres -D /etc/postgresql; declared volumes only the two known destinations; bootstrap forbids anonymous volumes.
+- [deploy/verify/native_defaults_inspect.py:main] Environment must set POSTGRES_USER supabase_admin and POSTGRES_DB postgres.
+- [deploy/verify/native_defaults_inspect.py:main] Bootstrap requires POSTGRES_INITDB_ARGS present without any --auth- flag; appends scram-sha-256 for both local and host auth.
+- [deploy/verify/native_defaults_inspect.py:main] Database container bounds: memory 512m, cpu 0.5, pids 128, no port bindings, cap-drop ALL plus five added capabilities, no-new-privileges, tmpfs /tmp 64m.
+- [deploy/verify/native_defaults_inspect.py:main] Created network must be an internal bridge with the admitted subnet, no containers, exact owner label, verified by inspect after creation.
+- [deploy/verify/native_defaults_inspect.py:native] Bootstrap budgets: 8s cleanup, 60s work commands; whole deadline 600s, or 780s with configured effects minus 240s work; configured-effects cleanup capped at 28 commands.
+- [deploy/verify/native_defaults_inspect.py:native] Non-log bootstrap commands must succeed without stderr or diagnostics, except the exact missing postmaster.pid cat; artifact cat restricted to the six whitelisted paths with container identity verified.
+- [deploy/verify/native_defaults_inspect.py:native] Expected refusal outside bootstrap: nonzero exit with exactly one ERROR or FATAL line containing the refusal and no WARNING or PANIC.
+- [deploy/verify/native_defaults_inspect.py:admit_bootstrap_inspection] Ownership inspections must be one JSON object without duplicate keys; absence delegates to admit_absence exact strings.
+- [deploy/verify/native_defaults_inspect.py:admit_negative_authentication] Container IPv4 must be canonical, non-unspecified, non-multicast, non-loopback and match the network's NetworkID.
+- [deploy/verify/native_defaults_inspect.py:wait_original_ready] 45s readiness deadline with 0.5s poll; missing pid file must match two exact error strings; comm restricted to postgres or .postgres-wrapp.
+- [deploy/verify/native_defaults_inspect.py:main] Non-bootstrap readiness requires pg_isready success and postmaster pid 1 within 45s.
+- [deploy/verify/native_defaults_inspect.py:main] Bootstrap final logs must keep the baseline prefix; exactly one FATAL password authentication diagnostic must pair with exactly one negative control command started after the baseline.
+- [deploy/verify/native_defaults_inspect.py:main] Cleanup admits ownership before each removal; volumes and networks removed only after consumers are cleared; one failed preparation helper may be removed after ownership admission.
+- [deploy/verify/native_defaults_inspect.py:main] Exceeding the whole bootstrap deadline marks the report failed even after cleanup completes.
+- [deploy/verify/native_factory_startup_inspect.py:pinned_factory] Lock refusal uses the fixed reason LOCK_REFUSED; the single digest must end with @ plus the lock id.
+- [deploy/verify/native_factory_startup_inspect.py:NativeProfile.validate] No profile path may equal or nest under /sbarbase-public-control; the four directories must be pairwise distinct and non-nested.
+- [deploy/verify/native_factory_startup_inspect.py:NativeProfile.validate] provider_key must equal custom_directory plus /pgsodium_root.key; health must disable checks with Test NONE; entrypoint and command non-empty, each arg at most 1024 chars without NUL.
+- [deploy/verify/native_factory_startup_inspect.py:guard_frame] A zero exit and fixed frame never override stderr, malformed or stale data; stdout is one ASCII JSON line at most 2048 bytes with duplicate fields refused.
+- [deploy/verify/native_factory_startup_inspect.py:CreationLineage] Strict order: absence confirmed before begin, one creation attempt, cid only from 64-hex stdout, cleanup identity only once certain; uncertain states block cleanup.
+- [deploy/verify/native_factory_startup_inspect.py:CreationLineage.precreate_absent] Quiet empty exact-name enumeration is the only accepted absence evidence; no arbitrary daemon absence error grants creation authority.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker.call] Args must start with docker; each arg at most 131072 bytes; total at most 262144; cap at most 10s cleanup or 20s work; zero exit and empty stderr required.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker] Total output at most 1 MiB minus 256 KiB reserved on work commands; per-stream at most 65536 bytes; execution stops 0.25s before each deadline.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Custom manifest: 1 to 64 files, 1 to 16 directories always including the empty path; no pgsodium_root.key path part; provider hex at most 8192 bytes; file bytes hex; total at most 65536 bytes.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Helper stdout must be exactly SOURCE_COMPLETE, COPYUP_COMPLETE, or a MATERIAL_VERIFIED provision frame whose witness then passes an independent verify guard helper.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] After candidate removal all four volumes are re-admitted and both image projections must equal the originals, else IMAGE_RENEWAL_REFUSED.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Each volume must be absent before creation; names bind to the fresh 32-hex run id; volumes carry the owner label.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.remove_candidate] With cleanup=True removal raises GUARDIAN_OWNS_FAILURE_CLEANUP: the guardian owns failure cleanup.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.exchange] Control messages at most 131072 bytes; replies one line at most 4096 bytes, JSON with exactly status and data, status ACK.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.launch] Guardian duration reserve: 40 < duration <= 240 seconds of remaining boundary deadline.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.finish] The completion frame must equal GUARD_COMPLETE with exactly roles source-check, seed, key-provision, key-guard, password-provision, password-guard, candidate and pending false; exit code must be 0.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.finish] reserve_completion from native_startup_guardian reserves 3, 2 then 1 seconds before the seal, read and release exchanges against the boundary deadline.
+- [deploy/verify/native_factory_startup_inspect.py:main] Requires the resolved file root to be /opt/sbarbase (BAKED_EXECUTION_REQUIRED), --prepare-only set, an identifier verifier CID, and profile path /public-profile/<safe name>.json.
+- [deploy/verify/native_factory_startup_inspect.py:main] Profile file opened with O_NOFOLLOW must be regular and at most 131072 bytes; evidence must live directly in /evidence, must not exist and must not be a symlink.
+- [deploy/verify/native_factory_startup_inspect.py:main] Own identity: the verifier container projection must equal the given CID, the verifier image and the hostname; the controller must be running and not OOM-killed.
+- [deploy/verify/native_factory_startup_inspect.py:main] Refusals report only fixed or StartupRefusal reasons; arbitrary exception text is never emitted; the failure receipt keeps public lineage only.
+- [deploy/verify/native_http_fixture.py:main] POST needs no Transfer-Encoding, Content-Type application/json and exactly one Content-Length of 1 to 4096 bytes; duplicate JSON keys and NaN or Infinity constants are rejected.
+- [deploy/verify/native_http_fixture.py:main] Payload must be an object with exactly marker equal to the fixture id, integer sequence 1 to 128 and kind cron or explicit; receipts cap at 128 and beyond returns 507.
+- [deploy/verify/native_http_fixture.py:Server] Request queue size 8, per-connection socket timeout 2s, poll interval 0.2s; request logging is suppressed.
+- [deploy/verify/native_startup_contract.py:require] Startup refusals carry fixed public reasons, never Docker daemon or private OS exception text.
+- [deploy/verify/native_startup_guardian.py:compose_deadlines] Requires finite clocks and now < work_end < cleanup_end < hard_end; SHUTDOWN and CLEANUP are reserved off hard_end.
+- [deploy/verify/native_startup_guardian.py:reserve_completion] stages must be int 0 to 3 and controller_now + stages*COMMAND + 50 <= controller_end.
+- [deploy/verify/native_startup_guardian.py:public_write] Record capped at 131072 bytes; O_EXCL creation never overwrites an existing record; partial records preserve uncertainty.
+- [deploy/verify/native_startup_guardian.py:public_read] Refuses non-regular files, sizes over 131072 bytes, nlink != 1, missing trailing newline, multiple lines and duplicate JSON keys.
+- [deploy/verify/native_startup_guardian.py:local_kill_reap] Never reaps a handle unless the group was already reaped; raises GUARD_LOCAL_GROUP_UNRESOLVED if descendants survive past the deadline.
+- [deploy/verify/native_startup_guardian.py:SessionOwner.spawn] Spawn refused within the SHUTDOWN reserve of hard_end; children start detached with stdin from DEVNULL.
+- [deploy/verify/native_startup_guardian.py:SessionOwner.capture] argv entries are strings up to 131072 bytes; window is min(end, hard_end - SHUTDOWN, now + COMMAND) minus 0.25s; streams capped by limit.
+- [deploy/verify/native_startup_guardian.py:SessionOwner.shutdown] Signals every retained group before waiting on any one child; leftover children or failures refuse WRAPPER_SHUTDOWN_UNRESOLVED.
+- [deploy/verify/native_startup_guardian.py:Guardian.__init__] run must be exactly 32 lowercase hex characters; controller dict must carry an identifier Id; ready_end is min(now + 20, hard_end - SHUTDOWN - CLEANUP).
+- [deploy/verify/native_startup_guardian.py:Guardian.same_source] Every inspect projection must match expected on all non-State keys; State is exactly Status, Running, OOMKilled, ExitCode with OOMKilled false and exit 0 to 255.
+- [deploy/verify/native_startup_guardian.py:Guardian.intent] Roles are strictly serial in ROLES order; expected projection needs exactly 12 keys, name `factory-<run>-<role>`, owner label io.sbarbase.owner, and created state with Id null.
+- [deploy/verify/native_startup_guardian.py:Guardian.intent] Refuses when a container with the role name already exists (GUARD_PRECREATE_PRESENT).
+- [deploy/verify/native_startup_guardian.py:Guardian.register] One registration per slot; inspected state must be created, not running, OOMKilled false, exit 0.
+- [deploy/verify/native_startup_guardian.py:Guardian.permit] The candidate role is never permitted to start; start deadline is min(now + RUNTIME, work_end).
+- [deploy/verify/native_startup_guardian.py:Guardian.removal] Terminal state must be created or exited with exit code 0 and not running; candidate must still be created.
+- [deploy/verify/native_startup_guardian.py:Guardian.tick] Controller container must stay running; work expires after 25s without messages; a started helper slot must not pass its start_end.
+- [deploy/verify/native_startup_guardian.py:Guardian.message] sequence must equal the stored value plus 1; only the eleven listed operations are accepted; sample requires unconfigured state.
+- [deploy/verify/native_startup_guardian.py:Guardian.message] seal needs all ROLES completed and 6s left; read needs sealed and 4s left; release needs read and 2s left.
+- [deploy/verify/native_startup_guardian.py:Guardian.cleanup] Independent failure path that never converts a forced stop into verification; kill must wait for exit 137 and rm must echo the cid.
+- [deploy/verify/native_startup_guardian.py:control] message sequence is an int 1 to 64; the reply must appear within 1.0s and carry status ACK.
+- [deploy/verify/native_startup_guardian.py:serve] Init frame keys are exactly hard_end and controller with finite hard_end; cumulative observation evidence capped at 2097152 bytes.
+- [deploy/verify/native_startup_guardian.py:broker_command] Only the reader command and the enumerated docker forms pass; every other broker request is refused.
+- [deploy/verify/native_startup_guardian.py:establish_subreaper] prctl must return 0 or the wrapper refuses (WRAPPER_SUBREAPER_UNAVAILABLE).
+- [deploy/verify/native_startup_guardian.py:wrapper] duration is an int in (40, 240]; /var/run/docker.sock must be a socket; CONTROL must be a root-owned directory and is chmod 0700.
+- [deploy/verify/native_startup_guardian.py:wrapper] Broker requests are single frames up to 262144 bytes with keys argv, end, limit; replies up to 524288 bytes must land before min(end, hard_end - SHUTDOWN).
+- [deploy/verify/native_startup_guardian.py:GuardDocker.call] Every docker call gets 2s, must exit 0 with empty stderr; cumulative captured bytes capped at 2097152.
+- [deploy/verify/native_startup_guardian.py:main] control mode arms a 1.5s SIGALRM deadline; --message up to 131072 chars; --controller up to 32768 chars; unhandled refusal classes return 1.
+- [deploy/verify/native_topology_inspect.py:probe] Requires pg_cron default 1.6.4 and pg_net default 0.20.4; stage installation must be refused and the pg_cron count in the stage database stays zero.
+- [deploy/verify/native_topology_inspect.py:probe] Exactly two backends, the pg_cron launcher and one pg_net 0.20.4 worker, must attach to postgres; maintenance oid must differ from the stable application oid.
+- [deploy/verify/native_topology_inspect.py:probe] Worker pids must be unchanged by the connection fence; each termination must return t; fenced samples after the fourth must show no workers; reconnection within 8s must use entirely new pids.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Fixture must match identity-[A-Za-z0-9-]+ and image sha256:[a-f0-9]{64} or ValueError 'Invalid owned helper identity'.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Default extension versions must be pg_cron 1.6.4 and pg_net 0.20.4; installed versions must equal exactly pg_cron 1.6.4 and pg_net 0.20.4.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Fixture network must be internal, correctly named and labeled io.sbarbase.owner with the derived owner string.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Helper receipts must carry the fixture marker and at most 128 events; snapshot fails on any failed cron run or non-200, timed out or errored tracked response.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Exactly two workers, pg_cron launcher and pg_net 0.20.4 worker; pair unchanged during fence, absence observed at least 3.5 seconds, no reattachment, reopened PIDs all new.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Maintenance database OID must differ from application OID; application OID rechecked before fence and before reopen.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Drain requires every run succeeded with end_time and a stable matched signature within 10 seconds; disabled job must equal original with active false.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Helper stdout plus stderr must be empty; any diagnostic output fails the probe; helper must be absent after docker rm -f.
+- [deploy/verify/native_worker_inspect.py:match_effect_sample] Receipts need fixture marker, kind cron or explicit, integer sequence 1 to 128, no duplicates; request and response ids unique; response body equals the tracked triple.
+- [deploy/verify/native_worker_inspect.py:positive_oid] Projected OIDs must be decimal strings without leading zero and at most 4294967295.
+- [deploy/verify/native_worker_inspect.py:projection_rows] Projection must have exactly the limit keys plus creation_defaults, encode to at most 1 MiB, respect per-kind row limits and unique OIDs per kind.
+- [deploy/verify/native_worker_inspect.py:acl_set] Each ACL grant has exactly grantor, grantee, privilege_type, is_grantable keys; strings for names, bool for is_grantable; no duplicate grants.
+- [deploy/verify/native_worker_inspect.py:native_acl_raw] Raw ACL must be a list; entries match grantee=privileges/grantor framing; role names must resolve; privilege codes must belong to the kind; grants unique.
+- [deploy/verify/native_worker_inspect.py:_admit_cron_setup] Original projected rows and creation defaults unchanged; without fresh install no additions; additions exactly one cron namespace, 7 relations, 7 routines, 1 extension, 3 default ACLs, no event triggers.
+- [deploy/verify/native_worker_inspect.py:_admit_cron_setup] All cron objects owned by supabase_admin; extension pg_cron 1.6.4 in pg_catalog, non-relocatable, configuring four relations, conditions four empty strings.
+- [deploy/verify/native_worker_inspect.py:_admit_cron_setup] Original hook grant_pg_cron_access in extensions namespace must not be security definer and must have no configuration.
+- [deploy/verify/native_worker_inspect.py:strict_effect_sample] Sample lists capped at 128 entries; queued non-negative int; job active bool; rows unique in sequence and request_id; receipt epochs finite positive; run statuses only starting, running, succeeded.
+- [deploy/verify/native_worker_inspect.py:admit_http_helper] Helper must be unprivileged: user 10001:10001, read-only rootfs, 64 MiB memory and swap, 0.25 CPUs, 16 pids, CapDrop ALL, no-new-privileges, tmpfs only /tmp, no ports or devices, private IPC.
+- [deploy/verify/native_worker_inspect.py:admit_http_helper] Restart policy no, no AutoRemove, never OOMKilled or Error; with running False status must be created; networks exactly the given one.
+- [deploy/verify/native_worker_inspect.py:admit_owned_table] Table must be public.fixture_worker_effects, ordinary, permanent, RLS on, force RLS off, owner supabase_admin; sequence fixture_worker_effects_sequence_seq with exact parameters; OIDs distinct.
+- [deploy/verify/native_worker_inspect.py:admit_owned_projection] Effects may add only the four expected public relations; original rows and creation defaults must not change; absent mode requires exact baseline; owned_baseline stability when given.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Requires bootstrap passed, all bootstrap helper cleanups passed, and positive plus negative authentication present before any effects work.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Global 90 second effects budget; each phase and command bounded by the earlier of effects and phase deadline; cleanup SQL keeps a separate whole deadline and rejects phase deadlines.
+- [deploy/verify/native_worker_inspect.py:configured_probe] pg_net must pre-exist at 0.20.4 owned by supabase_admin; cron settings must be database postgres, host localhost, use_background_workers off.
+- [deploy/verify/native_worker_inspect.py:configured_probe] No preexisting cron namespace without the extension, no duplicate pg_cron metadata, and no owned table, job name, sequence or index collisions before creation.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Original cron job definitions and worker identities must never change across setup, effects and cleanup; workers exactly the pg_cron launcher plus pg_net pair on database postgres.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Scheduled job must exactly equal positive jobid, 1 second schedule, recorded command, localhost 5432, database postgres, username supabase_admin, jobname fixture-effects; only active may flip.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Disabled state must stay signature-stable for 4 seconds; final effects need at least 4 cron rows and exactly 1 explicit row while the job stays inactive.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Cleanup is at most eight once-only commands; disable, unschedule and drop are guarded by exact job or table identity match; passes only when effects completed, cleanup passed, no earlier failure.
+- [deploy/verify/native_config_preservation_inspect.py:reg] Originals must be regular files, mode 644, uid 100, gid 101, nlink 1, size at most 16384, otherwise the shell exits 41.
+- [deploy/verify/native_config_preservation_inspect.py:layout] Enforces exact directory metadata (755, root for /etc, uid 100 gid 101 elsewhere), conf.d as a 777 symlink to TARGET, and the exact sorted inventory per phase.
+- [deploy/verify/native_config_preservation_inspect.py:layout] custom_overrides.conf and generated_optimizations.conf must be empty; total original bytes at most 81920; override file exactly 33 bytes or absent in both views.
+- [deploy/verify/native_config_preservation_inspect.py:parse_meta] Rejects malformed or nonnumeric metadata; regular empty files must have size 0.
+- [deploy/verify/native_config_preservation_inspect.py:decode_frames] Frame lines capped at 4096 bytes, cumulative metadata capped at METADATA_LIMIT, directories required in fixed order.
+- [deploy/verify/native_config_preservation_inspect.py:decode_frames] Content frames must supply exactly the declared size plus newline; metadata must not change during read; target and link frames must be identical.
+- [deploy/verify/native_config_preservation_inspect.py:decode_frames] First and final layouts of a phase must be equal; unexpected trailing frames rejected unless allow_trailing.
+- [deploy/verify/native_config_preservation_inspect.py:decode_frames] Original byte total capped at 81920; override frame bytes must equal OVERRIDE_BYTES exactly.
+- [deploy/verify/native_config_preservation_inspect.py:decode_helper] Helper stdout above STDOUT_LIMIT rejected; baseline output must start with the od-canonical-v1 marker proving native tool compatibility.
+- [deploy/verify/native_config_preservation_inspect.py:decode_helper] Seed layout bytes must repeat identically twice before the after phase; combined metadata bytes must stay within the ceiling.
+- [deploy/verify/native_config_preservation_inspect.py:bounded_capture] stdin data must be bytes of at most 65536; exceeding an output limit or timeout kills the process and records a refusal reason.
+- [deploy/verify/native_config_preservation_inspect.py:admit_absence] Only volume, network and container inspect forms are reviewed; any other command shape raises.
+- [deploy/verify/native_config_preservation_inspect.py:admit_container] Enforces read-only rootfs, network none, memory 64 MiB, cpu 0.25, pids 16, cap-drop ALL, no-new-privileges, restart no, no autoremove, ports exactly unbound 5432/tcp.
+- [deploy/verify/native_config_preservation_inspect.py:admit_container] Image ExposedPorts must be exactly {'5432/tcp': {}}; healthcheck Test forced to ['NONE']; terminal helpers must exit 0 without OOM or error.
+- [deploy/verify/native_config_preservation_inspect.py:helper_command] Seed needs exactly five baseline arguments, each at most 16384 bytes, arguments at index 1 and 2 empty, total at most 81920.
+- [deploy/verify/native_config_preservation_inspect.py:decode_public_argument] Encoding and decoding must roundtrip; noncanonical baseline encodings rejected.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Fixture identity must match identity-[A-Za-z0-9-]+; the owned evidence directory must exist and be empty.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Every container and volume name must be proven absent before creation via exact absence admission.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Deadlines: 180s whole, work stops 60s early, clamped by outer deadlines; per-command budgets 30s work and 8s cleanup; exceeding the work budget fails.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Seed must not change any original object; reader must observe after-phase objects identical across the shared volumes.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Cleanup removes containers in reverse creation order first; volumes removed only when no consumers remain, retained when bootstrap preparation passed and handed off.
+- [deploy/verify/native_config_preservation_inspect.py:remove_container] Removal without a known CID requires exact name, image and owner label admission before docker rm -f.
+- [deploy/verify/native_config_preservation_inspect.py:prepare_bootstrap_config] Baked source digest must equal the handed source_sha256 or the handoff is rejected.
+- [deploy/verify/native_config_preservation_inspect.py:main] Exit code 0 only when the report passed; failures record the step and error text.
+- [deploy/verify/private_psql_producer.py:Namespace.__init__] The root fd must be a directory uid 100 gid 101 mode 0o700 and empty; any preparation failure latches failed and raises NAMESPACE_PREPARATION_REFUSED.
+- [deploy/verify/private_psql_producer.py:Namespace.members] The directory signature must be identical before and after listing; membership failure latches failed permanently.
+- [deploy/verify/private_psql_producer.py:Namespace.snapshot] Each FIFO must have uid 100, gid 101, mode 0o600, nlink 1; renew requires a snapshot equal to the creation witness.
+- [deploy/verify/private_psql_producer.py:Namespace] Uncertain close fds are recorded as evidence only and are never retried or adopted.
+- [deploy/verify/private_psql_producer.py:Control.begin] Requests advance strictly by one, 1 to 256, and only when idle or the previous request is done.
+- [deploy/verify/private_psql_producer.py:Control.feed] READY only once at sequence 0 and not stopping; START, OPENED and DONE in strict order; STOPPED and DRIVER_EXIT only in stopping mode; unknown frames fail.
+- [deploy/verify/private_psql_producer.py:TransferBudget.record] Channel E must always record zero bytes (PRIVATE_STDERR_REFUSED); lifecycle counts are restricted to C and S.
+- [deploy/verify/private_psql_producer.py:bind_ascii] Every bind byte must be printable ASCII 32 to 126; the encoding leaves no unencoded metacharacter.
+- [deploy/verify/private_request_pump.py:Pump.__init__] Deadlines: 0 < setup_started <= now < whole_deadline; setup deadline is min(start plus 2.0, whole); manifest identifiers must be unique; handoff values all True.
+- [deploy/verify/private_request_pump.py:Pump.request] Request deadline min(origin plus 5.0, whole); at most five Q open attempts on ENXIO with 0.05s backoff inside a 0.25s rendezvous.
+- [deploy/verify/private_request_pump.py:Pump.request] The scalar must be exactly `t` plus newline or `f` plus newline; MUST_TRUE_INVARIANT selectors require t; classification VERIFIED or ABSENT follows.
+- [deploy/verify/private_request_pump.py:Pump.request] Success requires empty control buffers, R and E EOF, and a valid completion proof; every exception aborts and latches all transport state.
+- [deploy/verify/private_request_pump.py:Pump.stop] Returns CONTROLS_CLOSED_NATIVE_TERMINAL_UNPROVED: stream closure never sets frame, identity, reap or terminal proof; driver proof needs status 0 and all flags True.
+- [deploy/verify/private_request_pump.py:Pump.control_read] BlockingIOError is never treated as EOF; queued bytes are drained before publication; publish_control requires one atomic write equal to the frame length.
+- [deploy/verify/reference_bundle.py:source] Remote refs must equal exactly the pinned tag object and peeled commit; FETCH_HEAD must equal COMMIT.
+- [deploy/verify/reference_bundle.py:source] Only regular blobs with modes 100644 or 100755 under docker/ are accepted; symlinks, '..' path parts and backslashes are refused.
+- [deploy/verify/reference_bundle.py:source] Checkout bytes must hash to the pinned git blob sha1, detecting checkout conversion; docker/docker-compose.yml sha256 must equal CORE_HASH.
+- [deploy/verify/reference_bundle.py:compose_inventory] AUXILIARY checksums must match pins; image refs must contain no '$' or whitespace; build-only services without an image are errors.
+- [deploy/verify/reference_bundle.py:compose_inventory] The native --images listing must equal the service-derived image set; image-less services become reference-<name> placeholders.
+- [deploy/verify/reference_bundle.py:run] 120s subprocess timeout; nonzero exit or unexpected stderr raises Refusal with up to 2000 chars of stderr.
+- [deploy/verify/reference_bundle.py:inspect_image] Registry digest must equal the pinned digest; raw manifest sha256 must equal the digest; each platform needs exactly one matching child manifest.
+- [deploy/verify/reference_bundle.py:inspect_image] Platform manifest bytes must hash to their digest and the inspected config os/architecture must match the requested platform.
+- [deploy/verify/reference_bundle.py:packet_errors] Files need docker/ paths, allowed modes, 64-hex sha256, 40-hex git_blob, non-negative bytes; image references must exactly match compose inventory.
+- [deploy/verify/reference_bundle.py:main] verify refuses upfront-invalid packets without source refetch or registry reinspection; freeze status is complete only with zero errors.
+- [deploy/verify/reference_bundle.py:main] verify requires fresh files and compose inventory to equal the bundle exactly and every image to re-inspect identically at its pinned digest.
+- [deploy/verify/reference_bundle.py:main] Subprocess env is scrubbed: only PATH passes through, HOME is the temp dir, DOCKER_CONFIG isolated, system and global git config disabled, prompts off.
+- [deploy/verify/reference_supplement.py:commit_tree] Commit object sha1 must equal COMMIT and its first line must be tree plus a 40 hex id.
+- [deploy/verify/reference_supplement.py:archive_inventory] limits keys must equal LIMITS keys and each value an int at or below the LIMITS counterpart.
+- [deploy/verify/reference_supplement.py:archive_inventory] Every entry name must equal or start with supabase- plus COMMIT; duplicate archive paths refused.
+- [deploy/verify/reference_supplement.py:archive_inventory] Entry modes must have no setuid, setgid or sticky bits; symlinks must be relative, nonempty and must not escape the archive root.
+- [deploy/verify/reference_supplement.py:archive_inventory] Wall clock, entry count, per-file bytes, expanded total bytes and archive size are hard-bounded by the declared limits.
+- [deploy/verify/reference_supplement.py:archive_inventory] Recomputed inventory tree must equal the pinned commit tree and the directory set must not exceed implied directories.
+- [deploy/verify/reference_supplement.py:archive_inventory] All tail bytes after the tar stream, including the prefetch buffer, must be zero.
+- [deploy/verify/reference_supplement.py:read_regular] Artifact must be a regular file with exactly one link and identical dev, ino, size, times, mode and nlink before and after reading.
+- [deploy/verify/reference_supplement.py:decode] JSON input must contain no duplicate keys, no floats and no nonfinite constants.
+- [deploy/verify/reference_supplement.py:relative] Path components may not be empty, dot, dotdot or .git; backslash and NUL are banned.
+- [deploy/verify/reference_supplement.py:verify_source] Packet states must equal STATES and gaps must equal the exact three-entry unproven gap list; schema must be 1.
+- [deploy/verify/reference_supplement.py:verify_source] packet files must equal the recomputed inventory rows exactly, row for row.
+- [deploy/verify/reference_supplement.py:verify_supplement] Original baseline artifact sha256 must equal BASELINE and source bytes must be identical on re-read.
+- [deploy/verify/reference_supplement.py:verify_supplement] Every original file row must appear unchanged in the new inventory; image count and reference set must match the original compose images.
+- [deploy/verify/reference_supplement.py:verify_supplement] Supplement states are frozen: only metadata verified, all other stages unproven or unrun; gate must be metadata, distribution is refused.
+- [deploy/verify/reference_supplement.py:verify_image] provenance must equal exactly state unverified with an empty evidence list.
+- [deploy/verify/reference_supplement.py:verify_image] Each platform must match exactly one index child; config os and architecture must match the platform.
+- [deploy/verify/reference_supplement.py:verify_image] Frozen original digests: root, per-platform manifest and config digests must never change.
+- [deploy/verify/reference_supplement.py:_collect_source] Exactly one HTTP request, status must be 200, redirects refused, no proxy; ambient SSL or CA environment variables must be unset.
+- [deploy/verify/reference_supplement.py:_collect_source] disk_bytes must cover archive plus 33MiB plus 65536; running totals of archive, commit and packet bytes must stay within it.
+- [deploy/verify/reference_supplement.py:wall_budget] Refuses to install when an ITIMER_REAL timer is already set; always clears the timer and restores the previous SIGALRM handler.
+- [deploy/verify/reference_supplement.py:main] On Refusal, ValueError, OSError, TarError, URLError, KeyError or TypeError it prints an error JSON with acceptance_granted false and returns exit code 1.
+- [deploy/verify/reference_supplement.py:raw_descriptor] Embedded descriptor data must base64 decode, match size and hash to the digest, sha256 or sha512 only.
+- [deploy/verify/reference_supplement.py:collect_source] Budget file must decode as strict JSON with keys exactly LIMITS and every value within the constant bound.
+- [deploy/verify/run.sh:run.sh] Container runs with --init --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 1g --memory-swap 1g --cpus 1 and a 512m tmpfs /tmp; build failure records the build-failed phase and exits with its status.
+- [deploy/verify/run_checks.py:source_digest] Hashing allowed only when ROOT is /opt/sbarbase; the marker must be a non-symlink regular file with the exact expected content.
+- [deploy/verify/run_checks.py:plain_terminal_output] Unrecognized control characters in build logs count as diagnostics; unclosed OSC or CSI sequences survive normalization and fail.
+- [deploy/verify/run_checks.py:stage_diagnostics] Only the four build stages are scanned; any diagnostic downgrades a passing stage to failed-diagnostics.
+- [deploy/verify/run_checks.py:main] bun-test passing requires at least one passing test and no skip or todo tests, else failed-empty-tests or failed-incomplete-tests.
+- [deploy/verify/run_checks.py:main] Version commands must exit 0 with empty stderr.
+- [deploy/verify/run_checks.py:main] Each stage limited to 900s; OSError or timeout recorded as execution-error instead of crashing the harness.
+- [deploy/verify/run_checks.py:main] report passed is true only when every stage status equals passed.
+- [deploy/verify/runtime-run.sh:runtime-run.sh] Container runs with -i --init --network none --cap-drop ALL --security-opt no-new-privileges --user nobody --pids-limit 32 --memory 128m --cpus 0.25, entrypoint python3 reading the probe from stdin; an empty report.json forces status 1.
+- [deploy/verify/runtime_inspect.py:inspect] Python must be at least 3.12.
+- [deploy/verify/runtime_inspect.py:inspect] apt-config must pin APT::Snapshot 20261002T000000Z and the CaInfo HTTPS trust setting; the ssl default context must expose CA certificates.
+- [deploy/verify/runtime_inspect.py:inspect] cryptography SHA256 must agree with hashlib.sha256 on a fixed message.
+- [deploy/verify/runtime_inspect.py:inspect] bun must be exactly 1.3.14 and the docker version string must start with Docker version 29.8.2.
+- [deploy/verify/runtime_inspect.py:inspect] /usr/local/bin/sbarbase-start must have an execute bit.
+- [deploy/verify/runtime_inspect.py:inspect] The ssh-keygen sign and verify roundtrip must report a Good git signature.
+- [deploy/verify/runtime_inspect.py:command] 15s timeout per command; nonzero exit raises RuntimeError including the combined output.
+- [deploy/verify/reference-run.sh:reference-run.sh] Unique output directory is claimed with a mkdir loop capped at 100 attempts; the expected report.json or bundle.json must be non-empty or the script exits 1.
+- [deploy/verify/reference-run.sh:reference-run.sh] Evidence container is created with --init --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g --cpus 1.
+- [deploy/verify/studio_identity_inspect.py:main] Any docker stderr containing 'warning' raises; native docker calls have a 60s timeout.
+- [deploy/verify/studio_identity_inspect.py:main] transport forbids everything except ps with the owner label filter, inspect of known ids or the fixture name, and run only in stage create for the fixture name.
+- [deploy/verify/studio_identity_inspect.py:main] Every fixture run is forced to --cap-drop ALL, --security-opt no-new-privileges, entrypoint /usr/bin/sleep with argument 120.
+- [deploy/verify/studio_identity_inspect.py:main] A missing-image launch must raise IdentityError without attempting run, start, rm or pull, and the created fixture must stay unchanged.
+- [deploy/verify/studio_identity_inspect.py:main] Exactly one container may be created; its inspected Config.Image must equal the pinned reference and the network IP must match the launch return address.
+- [deploy/verify/studio_identity_inspect.py:main] Cleanup failures (container rm, network rm) force passed False; removing an uncreated network is an explicit preparation failure.
+- [deploy/verify/unittest_checks.py:main] Verification fails when discovery finds no tests or any test is skipped; test success alone is not enough.
+- [deploy/verify/upgrade_identity_inspect.py:main] Historical version_git allows only ls-tree and show, failing as UpgradeError; only docker image inspect is allowed and pulls always raise.
+- [deploy/verify/upgrade_identity_inspect.py:main] lab/upgrade.py must define exactly UpgradeError, historical_lock_at, images_at, pins_at and pull; upgrade_guard.py must hold exactly one SERVICES assignment.
+- [deploy/verify/upgrade_identity_inspect.py:main] Lock refusals must raise UpgradeError containing the expected fragment and must not attempt any Docker inventory command.
+- [deploy/verify/upgrade_identity_inspect.py:main] pins_at must equal the SERVICES-derived mapping of logical digests; absent optional lock yields no entries; null optional lock, missing core lock and unknown commit refuse.
+- [deploy/verify/upgrade_identity_inspect.py:main] Any native stderr containing 'warning' raises; subprocesses use a 60s timeout.
+
+## Side Effects
+
+- [deploy/verify/backup_workflow_inspect.py:main] Reads env SBARBASE_FIXTURE_ID and lab/distro-image.lock.json, lab/storage-image.lock.json.
+- [deploy/verify/backup_workflow_inspect.py:main] Runs docker CLI throughout: internal network create, labeled volume create, restricted postgres fixture container run, exec psql, pg_isready, pg_dump, pg_restore, image inspect, rm, 60 second command timeouts.
+- [deploy/verify/backup_workflow_inspect.py:main] Writes /evidence/report.json and copies restore-completions and backups trees into /evidence; workspace is a tempdir holding redirected backup state.
+- [deploy/verify/backup_workflow_inspect.py:main] Patches backup module globals: state paths, resource names, run, subprocess namespace, service start, health and storage doubles.
+- [deploy/verify/backup_workflow_inspect.py:main] Polls pg_isready every 0.2 seconds up to a 30 second deadline; prints JSON summary to stdout and error to stderr; exit 0 or 1.
+- [deploy/verify/capability_registry.py:source_identity] Walks source directories with os.walk and reads every inventoried file's bytes to hash; no writes.
+- [deploy/verify/capability_registry.py:load_registry] Reads registry, registry and evidence schemas, reference and bundle JSON, ledger, package.json and all binding files from disk.
+- [deploy/verify/capability_registry.py:reference_bundle] At import time loads and executes deploy/verify/reference_bundle.py via importlib.
+- [deploy/verify/capability_registry.py:main] Prints identity or status JSON to stdout; exits 0 or 1; uses current UTC time when now is not supplied.
+- [deploy/verify/data_tools_inspect.py:main] Reads SBARBASE_FIXTURE_ID plus lab/distro-image.lock.json and lab/storage-image.lock.json; runs docker network, volume, run, exec psql, pg_isready, pg_dump, pg_restore, inspect, logs, rm commands.
+- [deploy/verify/data_tools_inspect.py:main] Writes /evidence/fixture-source.sql, fixture-database.dump, fixture-objects.tar, report.json; appends a host trust line to pg_hba.conf inside the fixture and reloads postgres config.
+- [deploy/verify/data_tools_inspect.py:main] Patches backup.DB, DATABASE_OWNER, OBJECTS_VOLUME, run and import_project.TOOL, runtime owner and egress, lab docker transport, subprocess namespace.
+- [deploy/verify/data_tools_inspect.py:main] On failure captures docker logs of the fixture database into the report; readiness poll every 0.2 seconds up to 30 seconds.
+- [deploy/verify/durable_identity_inspect.py:main] Reads SBARBASE_FIXTURE_ID and lab/images.lock.json; runs docker network create, inspect, ps, run, rm and network rm; 60 second timeouts.
+- [deploy/verify/durable_identity_inspect.py:main] Patches durable_runtime OWNER, NETWORK, PRIVATE (tempdir), UPGRADE_INTENT path, lab docker transport and resource_policy.io_flags to empty.
+- [deploy/verify/durable_identity_inspect.py:main] Writes /evidence/service.json and /evidence/report.json; prints the full report JSON; exit 0 or 1.
+- [deploy/verify/fenced_files_inspect.py:main] Reads SBARBASE_FIXTURE_ID and lab/storage-image.lock.json; runs docker image inspect, network and volume create and rm, volume inspect, container run and exec node, container rm.
+- [deploy/verify/fenced_files_inspect.py:main] Inside the container creates and mutates /data/sbarbase-lab trees, a symlink, and /tmp/fixture-sync-audit.json via node fs; only host write is /evidence/report.json.
+- [deploy/verify/fenced_files_inspect.py:main] Prints a JSON summary to stdout; exit 0 or 1.
+- [deploy/verify/fenced_restore_inspect.py:main] Creates an internal labeled docker network and labeled volume; runs pinned PostgreSQL (initdb, tmpfs, memory 512m, cpus 0.5, pids-limit 128, cap-drop ALL) and a sleeping storage container (sleep 1800) with the volume mounted.
+- [deploy/verify/fenced_restore_inspect.py:sql] docker exec psql/pg_isready/pg_dump/pg_restore against the fixture containers including per-role write probes; cleanup runs docker rm -f, network rm and volume rm.
+- [deploy/verify/fenced_restore_inspect.py:main] Writes /evidence/report.json and generated archive SQL diagnostics; keeps archives and state in a TemporaryDirectory workspace redirected into backup.STATE and BACKUPS with an endpoints.json double.
+- [deploy/verify/fenced_restore_inspect.py:main] os.fork interruption and recovery actors; os.kill SIGSTOP then SIGKILL with os.waitpid polling; time.sleep loops and monotonic deadlines.
+- [deploy/verify/fenced_restore_inspect.py:main] Monkeypatches lab backup module globals (STATE, BACKUPS, PREFIX, DB, run, subprocess, lifecycle doubles) and restore_cutover HeldSession and phase, restored in finally.
+- [deploy/verify/fenced_restore_inspect.py:main] Prints a JSON summary subset to stdout and the error to stderr; reads lab distro-image.lock.json and storage-image.lock.json.
+- [deploy/verify/fenced_session_inspect.py:main] Docker CLI: internal network create and rm, pinned PostgreSQL fixture container run and rm, docker exec psql/pg_dump/pg_restore/pg_isready.
+- [deploy/verify/fenced_session_inspect.py:main] Writes /evidence archive-N.dump, generated-N.sql, replay-N.sql, stage-identity-N.json and report.json; fsyncs each identity file and the /evidence directory.
+- [deploy/verify/fenced_session_inspect.py:main] Prints JSON summary of scope, source_sha256, passed and error to stdout.
+- [deploy/verify/fixture_subnet.py:observe] Captures docker network ls, docker network inspect and ip -j -4 route show table all through the bounded capture callback.
+- [deploy/verify/fixture_subnet.py:observe] Writes subnet-observation-NN-stdout.bin, subnet-observation-NN-stderr.bin, subnet-admission.json and subnet-observations.json into the evidence directory with exclusive create.
+- [deploy/verify/fixture_subnet.py:main] Prints the receipt JSON to stdout; exits with a usage message when argv is not exactly two.
+- [deploy/verify/identity-run.sh:endpoint] Resolves the Docker endpoint via docker context inspect, DOCKER_HOST or DOCKER_CONTEXT.
+- [deploy/verify/identity-run.sh:source_image] Two docker builds: the source image from the repo with deploy/verify/Dockerfile and the verify image from Dockerfile.identity; build logs captured in the output directory.
+- [deploy/verify/identity-run.sh:container] docker create, docker start --attach, docker cp of /evidence and docker inspect; attaches the docker socket read only.
+- [deploy/verify/identity-run.sh:cleanup] Per-mode docker rm -f of containers (fenced helpers 1 to 128, workflow helpers 1 to 64, data helpers 1 to 4), network rm, volume rm and image rm of built images.
+- [deploy/verify/identity-run.sh:subnet_admission] Runs python3 fixture_subnet.py for bootstrap and configured-effects modes, writing subnet evidence into the output directory.
+- [deploy/verify/identity-run.sh:run] mkdir -p destination; writes invocation.json, source-image-id, image-id, build logs, image.json, run.log, container.json and fallback inspection files.
+- [deploy/verify/image_identity_inspect.py:docker] subprocess docker info and docker image inspect calls, including the deliberately missing reference; everything local, no pull.
+- [deploy/verify/image_identity_inspect.py:main] Writes /evidence/report.json and image-N.json per pin; prints the report JSON to stdout.
+- [deploy/verify/Dockerfile:ADD] Downloads the ca-certificates deb over HTTPS from snapshot.ubuntu.com with checksum verification.
+- [deploy/verify/Dockerfile:RUN] apt-get update and install from the Ubuntu snapshot; builds the CA bundle and apt snapshot configuration; removes apt lists and temp files.
+- [deploy/verify/Dockerfile:RUN] bun install --frozen-lockfile writes dependencies; useradd creates the sbarbase user; /opt/sbarbase and /evidence are created and owned by it.
+- [deploy/verify/lifecycle_checks.py:main] Reads env SBARBASE_LIFECYCLE_ROLE; creates the output directory, default .lab/lifecycle-evidence/<run>, and writes result.json atomically with fsync of file and directory after every state change.
+- [deploy/verify/lifecycle_checks.py:main] docker build of sbarbase-lifecycle-verify:<run> from deploy/verify/Dockerfile with a 600s timeout, labelled io.sbarbase.owner=sbarbase-lifecycle-verifier and io.sbarbase.verifier=<run>; writes build.log and image.json into the output directory.
+- [deploy/verify/lifecycle_checks.py:execute] Per check: docker create, inspect, start --attach, on failure stop, rm, ps listings and docker cp of /evidence; writes <name>.log and <name>-container.json.
+- [deploy/verify/lifecycle_checks.py:main] Actual stage queries docker info --format {{.ID}} for the daemon identity and bind-mounts the selected socket into the resource check container.
+- [deploy/verify/lifecycle_checks.py:reconcile_helpers] docker stop, rm and ps for owned helper containers; docker volume inspect, ls and rm, never forced, for owned helper volumes.
+- [deploy/verify/lifecycle_checks.py:main] Final docker image inspect, image rm and image ls reference filter; prints the JSON summary and returns the exit status.
+- [deploy/verify/lifecycle_checks.py:source_digest] Reads every file under the five source trees plus the root manifests to hash them.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Executes SQL against the fixture database: CREATE EXTENSION pg_net, net.worker_restart(), catalog snapshots and repeated pg_stat_activity polls.
+- [deploy/verify/native_bootstrap_inspect.py:probe] docker network inspect; docker exec to cat both pg_hba.conf paths, run preservation frame scripts and rm the bootstrap override; docker restart --time 10 and docker inspect of the database.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Creates and starts two psql helper containers with env PGPASSWORD synthetic-defaults-fixture-password and synthetic-wrong-fixture-password; removes them with docker rm -f during cleanup.
+- [deploy/verify/native_bootstrap_inspect.py:probe] Writes /evidence/bootstrap-artifacts, created via mkdir, holding final config frame binaries and numbered pg_hba.conf artifacts.
+- [deploy/verify/native_bootstrap_inspect.py:probe] On failure records first_error type and message into the evidence and re-raises.
+- [deploy/verify/native_config_metadata_inspect.py:main] docker image inspect, create, start --attach, inspect and rm -f against the pinned image and helper container.
+- [deploy/verify/native_config_metadata_inspect.py:main] Writes /evidence/metadata.bin and /evidence/report.json; every command is logged with duration, exit code, stderr and stdout sha256.
+- [deploy/verify/native_config_metadata_inspect.py:main] Reads env SBARBASE_FIXTURE_ID, lab/distro-image.lock.json and repository sources through source_digest.
+- [deploy/verify/native_cron_provenance.py:observe_file] docker container inspect with the Id and Image template, then docker exec as user 100:101 under timeout -s KILL 5 to read the cron script.
+- [deploy/verify/native_cron_provenance.py:observe_file] Writes cron-provenance-container.json.bin and cron-provenance-after-create.sql.bin; observe_sql writes cron-provenance-<label>.json.bin under the output directory.
+- [deploy/verify/native_configured_effects_inspect.py:__main__] Direct execution runs native_defaults_inspect.main with bootstrap=True and configured_effects=True, driving the imported bootstrap and worker probes.
+- [deploy/verify/native_defaults_inspect.py:main] Reads env SBARBASE_FIXTURE_ID and SBARBASE_FIXTURE_SUBNET_ADMISSION, and lab/distro-image.lock.json.
+- [deploy/verify/native_defaults_inspect.py:native] Bootstrap commands run via preservation.bounded_capture; otherwise subprocess.run with 60s timeout; all invoke the docker daemon CLI.
+- [deploy/verify/native_defaults_inspect.py:main] Creates an internal docker network with the admitted subnet, owner-labeled volumes, and runs the database container with a synthetic POSTGRES_PASSWORD, mounts and capability grants.
+- [deploy/verify/native_defaults_inspect.py:sql] Sends SQL to postgres via docker exec psql with the statement on stdin; queries pg_settings, pg_available_extensions, pg_database, pg_extension, pg_stat_activity and reads postmaster.pid via pg_read_file.
+- [deploy/verify/native_defaults_inspect.py:main] Writes command artifacts, bootstrap-baseline.log, startup.log, original-artifacts files and report.json under /evidence; polls readiness with time.sleep of 0.5s.
+- [deploy/verify/native_defaults_inspect.py:main] Cleanup removes containers, volumes and networks in reverse creation order via docker rm; prints a one-line JSON summary of scope, digest, passed, error.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker.__init__] Calls establish_subreaper() from native_startup_guardian, making this process a Linux child subreaper.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker.call] Spawns docker CLI subprocesses in new sessions; reads pipes non-blocking; reaps via waitid polling; exit paths run local_kill_reap and close_pipes from native_startup_guardian.
+- [deploy/verify/native_factory_startup_inspect.py:BoundedDocker.call] Appends one record per command (args, exit code, stdout and stderr byte counts) to boundary.commands, surfaced in the receipt.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Executes docker volume ls and create, container create, start, wait, rm, inspect, image inspect and filtered ps commands through the boundary.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] secrets.token_hex(16) generates the fresh 32-hex run id used in all resource names.
+- [deploy/verify/native_factory_startup_inspect.py:PreparationExecutor.run] Helper containers run shell checks using od, find, stat, chown and chmod against the provider file and the custom tree.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.exchange] Each control runs docker exec /usr/bin/python3 native_startup_guardian.py control --message inside the guardian container with a 2s cap.
+- [deploy/verify/native_factory_startup_inspect.py:GuardianClient.launch] Creates the per-run control volume and bind-mounts the host docker socket at profile.docker_socket_source into the guardian at /var/run/docker.sock.
+- [deploy/verify/native_factory_startup_inspect.py:main] Reads the profile packet from /public-profile and lab/distro-image.lock.json from /opt/sbarbase; reads the hostname via socket.gethostname().
+- [deploy/verify/native_factory_startup_inspect.py:main] Writes evidence JSON with exclusive open (mode x) to /evidence/preparation.json; prints one JSON status line to stdout, or to stderr on refusal.
+- [deploy/verify/native_http_fixture.py:main] Listens TCP on 0.0.0.0:8080 serving /events and /fixture, accumulating receipts in memory with received_epoch timestamps; reads env SBARBASE_FIXTURE_ID.
+- [deploy/verify/native_startup_guardian.py:public_write] Creates and fsyncs record files (0600, exclusive) and fsyncs the parent directory under /sbarbase-public-control.
+- [deploy/verify/native_startup_guardian.py:public_read] Opens and reads control records with O_NOFOLLOW and O_NONBLOCK.
+- [deploy/verify/native_startup_guardian.py:control] Writes CONTROL/message-N.json, polls and reads CONTROL/reply-N.json, prints the reply JSON to stdout.
+- [deploy/verify/native_startup_guardian.py:serve] Writes ready.json, observation-N.json, sealed-frame.json, reply-N.json and outcome.json under CONTROL; reads message-N.json files.
+- [deploy/verify/native_startup_guardian.py:reader] Reads CONTROL/sealed-frame.json and prints the frame to stdout.
+- [deploy/verify/native_startup_guardian.py:SessionOwner.spawn] Spawns detached child processes (/usr/bin/python3 serve or reader, docker CLI) with bounded pipe capture.
+- [deploy/verify/native_startup_guardian.py:local_kill_reap] Sends SIGKILL to owned process groups and reaps via waitid and wait.
+- [deploy/verify/native_startup_guardian.py:GuardDocker.call] Executes docker CLI commands (ps, container inspect, kill, wait, rm) as child processes talking to the local Docker daemon.
+- [deploy/verify/native_startup_guardian.py:SocketBroker.capture] Sends and receives framed JSON over the inherited socketpair channel (local IPC to the wrapper).
+- [deploy/verify/native_startup_guardian.py:wrapper] os.stat on /var/run/docker.sock and CONTROL; chmod 0700 on /sbarbase-public-control.
+- [deploy/verify/native_startup_guardian.py:establish_subreaper] Sets PR_SET_CHILD_SUBREAPER via ctypes prctl on this process.
+- [deploy/verify/native_startup_guardian.py:wrapper] Creates a CLOEXEC pipe and an AF_UNIX socketpair used to pass the init frame and broker requests to the serve child.
+- [deploy/verify/native_startup_guardian.py:main] control mode installs a SIGALRM handler and arms a 1.5s ITIMER_REAL timer.
+- [deploy/verify/native_startup_guardian.py:serve] Polls control files every 10ms and ticks the guardian every 0.25s via time.sleep timers.
+- [deploy/verify/native_topology_inspect.py:probe] SQL DDL and effects: CREATE DATABASE fixture_maintenance and fixture_stage from template0, CREATE EXTENSION pg_cron, ALTER DATABASE postgres ALLOW_CONNECTIONS false then true, pg_terminate_backend on both workers.
+- [deploy/verify/native_topology_inspect.py:probe] docker exec psql refusal probes against the stage and fenced postgres databases; 0.25s polling loops for worker sampling and reconnection.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Reads environment variables SBARBASE_FIXTURE_ID and SBARBASE_VERIFY_IMAGE_ID.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Executes SQL: CREATE EXTENSION pg_cron and pg_net, CREATE DATABASE fixture_maintenance TEMPLATE template0, CREATE TABLE public.fixture_worker_effects, cron.schedule, cron.alter_job, explicit INSERT.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Fences the application database with ALTER DATABASE postgres ALLOW_CONNECTIONS false then true run on the maintenance database; terminates the two worker backends via pg_terminate_backend.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Runs docker via native(): network inspect, run -d creating the helper container, container inspect, exec readiness probe and HTTP fetch of 127.0.0.1:8080/events, logs, rm -f, container ls.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] pg_net delivers HTTP POST to the helper URL `http://<name>:8080/fixture` with 2000 ms timeout from inside postgres.
+- [deploy/verify/native_worker_inspect.py:legacy_probe] Polls with time.sleep loops of 0.2 to 0.5 seconds under deadlines; appends samples and evidence into report['worker_effects'].
+- [deploy/verify/native_worker_inspect.py:legacy_probe] On failure snapshots diagnostics and disables the cron job; finally collects helper logs and removes the helper, failing if output or leftover container.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Reads SBARBASE_FIXTURE_ID and SBARBASE_VERIFY_IMAGE_ID; creates the directory /evidence/worker-effects-artifacts.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Records cron provenance via native_cron_provenance.observe_file and observe_sql into the evidence directory.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Executes SQL: CREATE EXTENSION pg_cron when missing, CREATE TABLE public.fixture_worker_effects with RLS, cron.schedule, cron.alter_job, explicit INSERT, guarded cleanup DO blocks unscheduling and dropping.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Docker calls: image inspect, container create, start, inspect, exec readiness probe and events fetch, logs, rm -f, absence checks.
+- [deploy/verify/native_worker_inspect.py:configured_probe] preserve() snapshots identity, configuration, projection and frames via native_bootstrap_inspect helpers into evidence['preservation_snapshots'].
+- [deploy/verify/native_worker_inspect.py:configured_probe] pg_net posts HTTP to `http://<name>:8080/fixture`; helper receipts fetched from 127.0.0.1:8080/events inside the container.
+- [deploy/verify/native_worker_inspect.py:configured_probe] Sets report['worker_effects'], appends samples, records unix timestamps for work and cleanup phases; sleeps in bounded poll loops.
+- [deploy/verify/native_worker_inspect.py:__main__] Script execution invokes main(probe) from native_defaults_inspect, driving the verifier CLI.
+- [deploy/verify/native_config_preservation_inspect.py:bounded_capture] Spawns child processes (docker CLI) with pipes and selectors, nonblocking I/O; kills on timeout or stream limit.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Writes numbered command stdout and stderr .bin artifacts under /evidence, or /evidence/configuration-preservation, with sizes and sha256 recorded in the report.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Writes per-file frame content artifacts phase-view-name.bin and report.json into the evidence directory, report always in the finally block.
+- [deploy/verify/native_config_preservation_inspect.py:_preserve] Runs docker CLI against the local daemon: container inspect, create, start --attach, rm -f; image inspect; volume inspect, create, rm.
+- [deploy/verify/native_config_preservation_inspect.py:main] Reads environment variable SBARBASE_FIXTURE_ID; prints a summary JSON object to stdout in standalone mode.
+- [deploy/verify/native_config_preservation_inspect.py:module level] At import, inserts the repo lab directory into sys.path and imports image_identity and run_checks; records epoch timestamps and monotonic deadlines per command.
+- [deploy/verify/private_psql_producer.py:Namespace.__init__] os.mkfifo creates five 0o600 FIFOs named Q, R, E, C, S inside the root directory via dir_fd.
+- [deploy/verify/private_psql_producer.py:Namespace] os.fstat, os.stat without symlink follow, os.listdir and os.open with O_NOFOLLOW inspect the root and endpoints; opened fds are non-inheritable.
+- [deploy/verify/private_psql_producer.py:close_all] os.close on every owned fd; a failing close causes refusal.
+- [deploy/verify/private_request_pump.py:Pump.__init__] Opens FIFO endpoints S read-only and write-only and C read-write through namespace.open; renews the namespace witness.
+- [deploy/verify/private_request_pump.py:Pump] Creates selectors.DefaultSelector instances; registers, unregisters and closes them around S, Q, R and E fds.
+- [deploy/verify/private_request_pump.py:Pump.publish_control] os.write to the C FIFO after an os.fpathconf PC_PIPE_BUF size check; byte counts recorded in the budget.
+- [deploy/verify/private_request_pump.py:Pump.request] Writes payload chunks of at most 1024 bytes to Q; reads R and E with channel-specific caps; every byte count recorded in the budget.
+- [deploy/verify/private_request_pump.py:Pump.abort] os.close on all owned handles; failing closes are recorded in uncertain_fds and never retried.
+- [deploy/verify/private_request_pump.py:Pump] time.monotonic is the pump clock for every deadline and backoff; poller waits are capped at 0.02s per iteration.
+- [deploy/verify/reference_bundle.py:run] Spawns git and docker CLI subprocesses with captured output and a 120s timeout.
+- [deploy/verify/reference_bundle.py:source] Network git ls-remote and fetch (blob:none, depth 1) against https://github.com/supabase/supabase.
+- [deploy/verify/reference_bundle.py:source] git init, checkout and file writes under the temp public-source checkout; restores file modes from git tree entries.
+- [deploy/verify/reference_bundle.py:compose_inventory] Runs docker compose config --format json and docker compose --images per YAML document.
+- [deploy/verify/reference_bundle.py:inspect_image] docker buildx imagetools inspect network calls: manifest descriptor, raw root, per-platform raw, config.
+- [deploy/verify/reference_bundle.py:main] Creates a TemporaryDirectory; reads os.environ PATH; writes the result JSON to the --output path (parents created) and prints status JSON.
+- [deploy/verify/reference_bundle.py:main] verify mode reads the --bundle file for validation and comparison plus its bytes for bundle_sha256.
+- [deploy/verify/reference_supplement.py:read_regular] Reads filesystem files via os.open with O_NOFOLLOW and dir_fd, walking directory by directory from the filesystem root.
+- [deploy/verify/reference_supplement.py:own_directory] Creates one mode 0700 directory on disk and leaves an open fd for the caller.
+- [deploy/verify/reference_supplement.py:write_owned] Writes 0600 files: declaration.json, source.tar.gz, commit.raw, source.json, refusal.json, http-refusal.body, http-refusal-info.json inside the owned output directory.
+- [deploy/verify/reference_supplement.py:_collect_source] Performs one HTTPS GET to the codeload.github.com tar.gz URL with User-Agent sbarbase-reference-source/1, socket timeout from limits, empty ProxyHandler, no redirects.
+- [deploy/verify/reference_supplement.py:_collect_source] Reads os.environ to refuse SSL_CERT_FILE, SSL_CERT_DIR, SSLKEYLOGFILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE.
+- [deploy/verify/reference_supplement.py:_collect_source] On HTTPError captures up to 16384 response body bytes and records their sha256 and status in http-refusal-info.json.
+- [deploy/verify/reference_supplement.py:wall_budget] Installs a SIGALRM handler and ITIMER_REAL timer, then clears the timer and restores the previous handler.
+- [deploy/verify/reference_supplement.py:main] Prints one sorted JSON result or error line to stdout.
+- [deploy/verify/reference_supplement.py:archive_inventory] Decompresses gzip and tar entirely in memory via BytesIO and GzipFile, no disk writes.
+- [deploy/verify/run.sh:run.sh] docker build of deploy/verify/Dockerfile, image inspect, create, start --attach, docker cp of /evidence, container inspect; the EXIT trap force-removes the container and built image.
+- [deploy/verify/run.sh:run.sh] Writes invocation.json with building, build-failed or completed phases, image-id, build.log, image.json, container.json and the copied evidence under the destination.
+- [deploy/verify/run_checks.py:main] Changes the working directory to ROOT before running stages.
+- [deploy/verify/run_checks.py:main] Spawns stage commands: python3 deploy/check_plan.py, unittest_checks.py, bun test, bun run typecheck:ui, typecheck:control, build:ui, compileall over lab and deploy.
+- [deploy/verify/run_checks.py:main] Writes version text and stderr artifacts, per-stage .log files, and report.json updated after each stage into the evidence directory, default /evidence.
+- [deploy/verify/run_checks.py:source_digest] Reads the public-tree marker file and every file of the /opt/sbarbase tree for hashing.
+- [deploy/verify/run_checks.py:main] Runs bun --version, git --version, dpkg-query -W; prints stage headers, full stage output and progress lines to stdout.
+- [deploy/verify/runtime-run.sh:runtime-run.sh] docker build --no-cache of the repo Dockerfile, image inspect, create, start --attach --interactive with deploy/verify/runtime_inspect.py piped to stdin; the EXIT trap force-removes the container and image.
+- [deploy/verify/runtime-run.sh:runtime-run.sh] Writes image-id, build.log, image.json, report.json, probe.log, container.json and invocation.json under the destination; prints the report.
+- [deploy/verify/runtime_inspect.py:inspect] Runs apt-config dump, bun, docker, git, ssh -V, findmnt, ps, timeout, readlink, stat, tr, sed, awk version commands, and dpkg-query -W.
+- [deploy/verify/runtime_inspect.py:inspect] Creates a temporary directory, writes an ed25519 key, signers and message files, runs ssh-keygen sign and verify; the temp directory is removed afterwards.
+- [deploy/verify/runtime_inspect.py:inspect] Reads and hashes three installed sbarbase files, recording their modes; reads the process user via pwd and os.getuid and enumerates all system users.
+- [deploy/verify/runtime_inspect.py:__main__] Prints the JSON report to stdout; on failure prints passed:false with the error and exits 1.
+- [deploy/verify/reference-run.sh:reference-run.sh] Two docker builds, image inspect, container create, start --attach, docker cp of /evidence, container inspect; the EXIT trap force-removes the container and both built images.
+- [deploy/verify/reference-run.sh:reference-run.sh] Writes invocation.json phases, source-image-id, image-id, source-build.log, build.log, image.json, run.log, container.json and the copied evidence under the destination.
+- [deploy/verify/studio_identity_inspect.py:main] Runs docker CLI subprocesses (network create --internal, inspect, run via studio.launch, rm -f, network rm) with 60s timeout.
+- [deploy/verify/studio_identity_inspect.py:main] Writes /evidence/service.json and /evidence/report.json.
+- [deploy/verify/studio_identity_inspect.py:main] Reads env SBARBASE_FIXTURE_ID; mutates studio.runtime.OWNER, NETWORK, PRIVATE, studio.lab.docker and studio.resource_policy.io_flags in-process.
+- [deploy/verify/studio_identity_inspect.py:main] Creates and cleans a TemporaryDirectory prefixed sbarbase-studio-identity-.
+- [deploy/verify/studio_identity_inspect.py:main] Prints the full report JSON to stdout.
+- [deploy/verify/upgrade_identity_inspect.py:main] Runs git subprocesses (init, add, commit, rev-parse, ls-tree, show) in a temp repository with gpgsign off and hooks path /dev/null.
+- [deploy/verify/upgrade_identity_inspect.py:main] Runs docker image inspect subprocesses; all other Docker mutations are refused in-process.
+- [deploy/verify/upgrade_identity_inspect.py:main] Reads lab/upgrade.py and lab/upgrade_guard.py, parses via ast and execs the extracted nodes in a restricted namespace.
+- [deploy/verify/upgrade_identity_inspect.py:main] Copies lock files listed in install_server.LOCKS from the repo lab/ into the fixture repository.
+- [deploy/verify/upgrade_identity_inspect.py:main] Writes /evidence/report.json; prints summary JSON to stdout and any error to stderr.
+- [deploy/verify/upgrade_identity_inspect.py:main] Extends os.environ with GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=/dev/null for subprocesses; creates a TemporaryDirectory.
+- [deploy/verify/unittest_checks.py:main] Inserts the repository root into sys.path, discovers and executes lab/test_*.py unittest code, prints results and FAIL notices to stderr, exits 0 or 1.
+
+## Verification
+
+- Run: `bun test`
