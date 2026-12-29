@@ -67,11 +67,16 @@ def bump(root,new):
     if [int(part) for part in new.split('.')] <= [int(part) for part in old.split('.')]:
         raise SystemExit(f'Refusing {new}: it is not newer than {old}.')
     pattern=re.compile(r'(?P<prefix>\s*"version":\s*")'+re.escape(old)+r'(?P<suffix>",?)')
+    # Every file is checked before the first one is written, so a bad count in the
+    # last file leaves the first two as they were.
+    updated_files=[]
     for file in VERSION_FILES:
         updated,count=pattern.subn(lambda match: match.group('prefix')+new+match.group('suffix'),
                                    (root/file).read_text(encoding='utf-8'))
         if count!=1:
             raise SystemExit(f'{file}: expected exactly one "version": "{old}" line, found {count}.')
+        updated_files.append((file,updated))
+    for file,updated in updated_files:
         write(root,file,updated)
         print(f'{file}: {old} -> {new}')
     print('A release also updates these by hand; this tool does not touch them:')
