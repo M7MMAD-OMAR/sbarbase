@@ -6,20 +6,20 @@ All notable changes to sbarbase. The format follows Keep a Changelog and the
 project uses Semantic Versioning, which for a 0.x version means the interface may
 still change between releases.
 
-This source release is 0.13.11. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets. [Status](docs/reference/status.md) distinguishes source from the installed revision.
+This source release is 0.13.12. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets. [Status](docs/reference/status.md) distinguishes source from the installed revision.
 
-## [Unreleased]
+## [0.13.12] - 2026-12-29
 
 ### Fixed
 
 - A request that arrived at the console TLS proxy while the console restarted received 502 at once under Bun 1.4 and later: Bun reports a refused upstream connect as `ECONNREFUSED` there, and the proxy retried only the `ConnectionRefused` error that Bun 1.3.14, the version the project pins, reports. The proxy now retries on both spellings, and the Realtime WebSocket path reads the failure the same way. Three further differences under Bun 1.4.5 remain recorded as open work in src/ (the early answer close in `src/http/local-server.ts`, connection accounting in the graceful stop, and the handshake timeout in `src/http/database-proxy.ts`); the project still pins Bun 1.3.14. The retry tests ran under both Bun versions; the live run on a Docker host has not been done.
 - The capability registry binding `catalog-schema` in `deploy/capabilities/registry.json` matches `src/control/catalog.ts` again. It had been stale since 0.13.0, so every capability proof was refused. A new guard, `lab/test_registry_bindings.py`, fails on a stale binding and names the refresh, and `docs/engineering/CAPABILITY-REGISTRY-BINDINGS.md` describes the procedure.
-- The documentation states the released version, 0.13.11, and the newest evidence-backed state of the owner installation again. The changelog gains the missing 0.13.11, 0.11.2 and 0.11.1 entries; the handoff, the plans index, the threat model and the thin Arabic siblings are brought up to date with what shipped.
+- The documentation names the released version on every page again; before this release README, the status page, the changelog, the handoff, COMPLIANCE and SECURITY carried five different numbers. The pages state the newest evidence-backed state of the owner installation. The changelog gains the missing 0.13.11, 0.11.2 and 0.11.1 entries; the handoff, the plans index, the threat model and the thin Arabic siblings are brought up to date with what shipped.
 
 ### Security
 
 - Vite is updated to 8.4.6, which closes the critical dev-server advisory GHSA-p4f5-76q4-ffq7 and the other vite 8.3.0 advisories. Hono 4.13.28 and @hono/node-server 1.19.20 are forced through overrides on the path of the hosted /mcp endpoint, and the other direct dependencies and the website's get their minor updates. One moderate advisory remains on that path: @hono/node-server below 2.1.3 (GHSA-rmxm-3fg6-px4f), which needs a major override.
-- Staged, not released, and waiting for the live gate: `storage-api` v1.112.8 (closes the critical GHSA-fgvp-cqg6-q8h2, plus GHSA-3m3f-pjv4-x2fp, GHSA-96wh-5j83-x95c and GHSA-2p28-q2vx-mw6w), `gotrue` v2.200.0 (GHSA-3vm6-7667-4q5h and GHSA-r7g6-jjgr-mh3q) and `realtime` v2.190.20 (GHSA-2rcv-vpjw-5g6c), each with its dated entry under `docs/upstream/`. They must not ship before the live gate runs; for Storage the way back is a restore.
+- Not in this release: the service images `storage-api` v1.112.8 (closes the critical GHSA-fgvp-cqg6-q8h2, plus GHSA-3m3f-pjv4-x2fp, GHSA-96wh-5j83-x95c and GHSA-2p28-q2vx-mw6w), `gotrue` v2.200.0 (GHSA-3vm6-7667-4q5h and GHSA-r7g6-jjgr-mh3q) and `realtime` v2.190.20 (GHSA-2rcv-vpjw-5g6c) are staged in the open pull request #24, with a dated entry under `docs/upstream/` for each. The lock files of this release keep the earlier images. They must not ship before the live gate runs; for Storage the way back is a restore.
 
 ### Added
 

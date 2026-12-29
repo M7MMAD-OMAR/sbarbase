@@ -60,7 +60,7 @@ Reader guides and references are in English and Arabic. The dated engineering no
 
 ## Status
 
-Source release: 0.13.11, published on GitHub on 2026-11-22. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for the published release and verified downloadable assets. The owner server's newest recorded installation is signed v0.13.3, installed through the ordinary release channel and confirmed by the guarded updater on 2026-11-14 ([evidence](docs/evidence/server-pgmq-rotation-2026-11-14.json)); [upgrades](docs/guides/upgrades.md) records a later move to v0.13.4 without a dated evidence file.
+Source release: 0.13.12, published on GitHub on 2026-12-29. Check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for the published release and verified downloadable assets. The owner server's newest recorded installation is signed v0.13.3, installed through the ordinary release channel and confirmed by the guarded updater on 2026-11-14 ([evidence](docs/evidence/server-pgmq-rotation-2026-11-14.json)); [upgrades](docs/guides/upgrades.md) records a later move to v0.13.4 without a dated evidence file.
 
 The console uses filled surfaces for elevation, persistent navigation, direct project/environment selectors, themed native pickers and project-labelled browser tabs. Original Studio remains a full page.
 

@@ -30,7 +30,7 @@ changes shipped in 0.13.0 and 0.13.10 (commits `297a638`, `230693f`,
 `1601b8f`) drifted without a refresh: every release tag from v0.13.0 to
 v0.13.11 still records the stale `catalog-schema` digest, so
 `checked_bindings` blocked every proof. The binding was refreshed after
-0.13.11; that refresh is unreleased source, and no release tag contains it.
+0.13.11, and v0.13.12 is the first release tag that contains the refresh.
 
 ## Guard
 

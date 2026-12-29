@@ -4,7 +4,7 @@ Project: Sbarbase, an open-source operations layer using original Supabase servi
 
 Publication baseline: `6c112c35b89b4271d5c007e427daf5cee4fe25c3`. Documentation review date: 2026-10-04. Earlier assessments beginning at `b88e2f1343e16a0210e3e4bcbd3429e3e8c563c3` remain historical, with source-bound evidence below. No product release approval is established. [PROJECT_GOAL.md](PROJECT_GOAL.md) records the owner constraints: Linux Docker containers, open source and no private workstation dependency.
 
-Declared package version: 0.13.11 (package.json, release.json and deploy/capabilities/registry.json at tag v0.13.11, published on GitHub on 2026-11-22). The register's statements below were last reviewed at the 2026-10-04 revision, when the package version was 0.2.0, and have not been re-verified against the 0.13.x series; later scoped runtime and offline evidence is recorded below and in the ledger, and it does not transfer to another source revision. Runtime images remain those in the existing lock files.
+Declared package version: 0.13.12 (package.json, release.json and deploy/capabilities/registry.json at tag v0.13.12, published on GitHub on 2026-12-29). The register's statements below were last reviewed at the 2026-10-04 revision, when the package version was 0.2.0, and have not been re-verified against the 0.13.x series; later scoped runtime and offline evidence is recorded below and in the ledger, and it does not transfer to another source revision. Runtime images remain those in the existing lock files.
 
 ## Sources and applicability
 
