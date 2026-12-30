@@ -154,7 +154,9 @@ class SyntheticEngine:
             if arguments[1] == 'ls':
                 return self.reply(value=self.image_tag + '\n' if self.image_present else '')
         if action == 'info':
-            return self.reply(value='synthetic-daemon\n')
+            # The runner reads the full json info and takes the profile's stable
+            # engine identity from it (lab/docker_profile.py), not the raw ID.
+            return self.reply(value=json.dumps({'ID': 'synthetic-daemon'}) + '\n')
         if action == 'create':
             return self.create(arguments)
         if action == 'start':

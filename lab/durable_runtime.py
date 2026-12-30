@@ -913,7 +913,7 @@ class Runtime:
         if existing_only and not actual:
             raise RuntimeError('Resume cannot create a missing service container')
         if actual:
-            configured = dict(entry.split('=', 1) for entry in actual['Config'].get('Env', []) if '=' in entry)
+            configured = docker_profile.record_env(actual)
             # The comparison runs in both directions for the mail keys. The desired
             # keys alone miss the removal direction: an operator who deletes an
             # environment's mail configuration would otherwise have the retained
@@ -1609,7 +1609,7 @@ class Runtime:
         mail = None if off else mail_config.load(e)
         settings = load_settings(e)
         desired = lab.auth_configuration(e, self.values['environments'][e], DB, mail, settings, applied=True)
-        configured = dict(entry.split('=', 1) for entry in actual['Config'].get('Env', []) if '=' in entry)
+        configured = docker_profile.record_env(actual)
         # Before the comparison: a mail configuration written before the outbound network existed
         # leaves every mail key equal here, and the environment would keep an Auth that cannot
         # reach the relay it is configured with.
@@ -2271,7 +2271,7 @@ GRANT CREATE ON DATABASE {e} TO {role};
             if not hardening_applied(item, hardening):
                 return False
             gateway, _subnet = functions_address(network)
-            configured = dict(entry.split('=', 1) for entry in item['Config'].get('Env', []) if '=' in entry)
+            configured = docker_profile.record_env(item)
             wanted = self.functions_configuration(e, v, gateway)
             # Both ways: a setting this version no longer gives must not stay on a kept container. What
             # the image itself sets is not ours.

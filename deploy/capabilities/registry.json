@@ -51,7 +51,7 @@
     {
       "id": "host-config",
       "path": "lab/docker_profile.py",
-      "sha256": "dea972842b825d968291f5404e7d928243d9735ccb30dfbd90eb77f5d5d8bd46"
+      "sha256": "eb2bbaf5082cf485acead17b5494c73084aff55c6b8737555e72a15a010b2fb4"
     },
     {
       "id": "catalog-schema",

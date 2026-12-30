@@ -33,6 +33,8 @@ from storage_write_settlement import (IMAGE, SOURCE, HEX, UUID, Refused,
     canonical, closed, digest, exact, integer, require, text, validate_manifest,
     Journal, _pairs)
 
+import docker_profile
+
 
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_FILES = 10000
@@ -54,6 +56,16 @@ def json_material(data):
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
     except (ValueError, UnicodeError, RecursionError):
         raise Refused('Malformed command observation') from None
+
+
+def daemon_binding(info, socket, boot_id, namespaces):
+    """The same engine proof bound into the material digest: the profile's stable
+    engine identity, never the raw compat API ID. Under podman-v1 that ID changes
+    on every call (measured 2026-12-29), so the identity rests on the engine
+    installation, and enrollment and this verification read it through the one
+    rule in lab/docker_profile.py."""
+    return digest({'id': docker_profile.engine_identity(info), 'socket_device': socket.st_dev,
+                   'socket_inode': socket.st_ino, 'boot': boot_id, 'namespaces': namespaces})
 
 
 def config_digest(inspect):
@@ -408,8 +420,7 @@ class DockerLocalCommands:
         boot_id = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
         text(boot_id, UUID)
         namespaces = {name: os.stat('/proc/self/ns/' + name).st_ino for name in ('mnt', 'pid')}
-        actual_daemon = digest({'id': info['ID'], 'socket_device': socket.st_dev,
-                                'socket_inode': socket.st_ino, 'boot': boot_id, 'namespaces': namespaces})
+        actual_daemon = daemon_binding(info, socket, boot_id, namespaces)
         require(context['daemon'] == actual_daemon and
                 context['namespace'] == 'mnt:' + str(namespaces['mnt']) + '/pid:' + str(namespaces['pid']),
                 'Installed daemon or host namespace binding differs')

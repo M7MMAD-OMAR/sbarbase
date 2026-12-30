@@ -266,7 +266,7 @@ class CapabilityBridgeTests(unittest.TestCase):
 
     def test_block_device_resolution_cannot_use_legacy_profile_bypass(self):
         resource_policy._device.clear()
-        with patch.dict(os.environ, {}, clear=True), patch.object(profile, 'validated_identity', side_effect=REFUSAL) as admission, patch.object(resource_policy, 'io_device') as discover:
+        with patch.dict(os.environ, {}, clear=True), patch.object(profile, 'validated_info', side_effect=REFUSAL) as admission, patch.object(resource_policy, 'io_device') as discover:
             with self.assertRaises(resource_policy.ResourcePolicyError): resource_policy.device()
             admission.assert_called_once(); discover.assert_not_called()
 
