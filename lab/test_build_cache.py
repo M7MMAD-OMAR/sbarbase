@@ -79,6 +79,38 @@ class ClearTests(unittest.TestCase):
         self.assertEqual((state, reclaimed), ('failed', None))
         self.assertIn('Nothing else was touched', failure)
 
+    def test_podman_v1_reports_the_clear_as_unsupported_and_runs_nothing(self):
+        # Measured 2026-12-29: `docker builder prune --force` answers Not Found on
+        # Podman, and no broader prune may ever stand in for it.
+        import docker_profile
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            return DF
+        profile = docker_profile.DockerProfile(docker_profile.PODMAN_ROOT, docker_profile.PODMAN_SOCKET, False, '', 'podman-v1')
+        with unittest.mock.patch.object(build_cache.docker_profile, 'from_environment', return_value=profile):
+            self.assertEqual(build_cache.clear(run, self.catalog), 1)
+        self.assertEqual(calls, [], 'Nothing may run, not even the size read, once the clear is refused')
+        state, reclaimed, failure = self.row()
+        self.assertEqual((state, reclaimed), ('failed', None))
+        self.assertIn('not supported', failure)
+        self.assertIn('Podman', failure)
+        self.assertIn('Nothing was touched', failure)
+
+    def test_a_broken_profile_lookup_keeps_todays_local_v1_behaviour(self):
+        calls = []
+        sizes = iter([DF, 'Build Cache\t100MB\t100MB\n'])
+
+        def run(*args):
+            calls.append(args)
+            return next(sizes) if args == build_cache.DF else ''
+        with unittest.mock.patch.object(build_cache.docker_profile, 'from_environment',
+                                        side_effect=build_cache.docker_profile.ProfileError('docker_probe_unavailable')):
+            self.assertEqual(build_cache.clear(run, self.catalog), 0)
+        self.assertIn(build_cache.PRUNE, calls)
+        self.assertEqual(self.row(), ('done', 366_000_000, None))
+
     def test_the_command_takes_exactly_clear(self):
         self.assertEqual(build_cache.main(['prune']), 2)
         self.assertEqual(build_cache.main(['clear', '--all']), 2)

@@ -297,6 +297,18 @@ class KeptTests(unittest.TestCase):
     def test_a_container_made_with_the_flags_is_kept(self):
         self.assertTrue(self.kept(self.container(self.spec(hardening=flags(1000, 1000)))))
 
+    def test_the_podman_injected_environment_entry_does_not_replace_a_kept_functions_container(self):
+        # Measured 2026-12-29: podman adds container=podman to Config.Env of every
+        # container; the kept-running comparison ignores exactly that entry.
+        right = self.spec(hardening=flags(1000, 1000))
+        item = self.container(right)
+        item['Config']['Env'] = item['Config']['Env'] + ['container=podman']
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertTrue(self.kept(item))
+        # Without the profile the record is taken literally: the extra key is drift.
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'local-v1'}):
+            self.assertFalse(self.kept(item))
+
     def test_a_container_made_before_the_flags_existed_is_replaced(self):
         self.assertFalse(self.kept(self.container(self.spec())))
 

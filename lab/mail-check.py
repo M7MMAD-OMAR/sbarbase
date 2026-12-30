@@ -210,8 +210,10 @@ def auth_log(name, secret):
 
 def retained_snapshot():
     """The retained runtime's containers, read only, so its state can be shown unchanged."""
+    # .ID, not .Id: the ps formatter refuses the .Id spelling on Podman while .ID
+    # is the form both engines accept (measured 2026-12-29, compatibility row 62).
     return docker('ps', '-a', '--filter', 'label=' + RETAINED_LABEL,
-                  '--format', '{{.Names}} {{.Id}} {{.State}}', check_result=False).stdout.strip()
+                  '--format', '{{.Names}} {{.ID}} {{.State}}', check_result=False).stdout.strip()
 
 
 class Probe:

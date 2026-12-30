@@ -124,6 +124,33 @@ class RecordTests(Folder):
         self.assertEqual(kept_runtime.credit_mib(['id-db', 'id-odd'], cgroup), 0)
         self.assertEqual(kept_runtime.credit_mib([], cgroup), 0)
 
+    def test_the_libpod_scope_credits_the_same_accounting_under_podman(self):
+        # Measured 2026-12-29 (probe3, verb2): a rootful Podman container's memory
+        # accounting sits at /machine.slice/libpod-<id>.scope/container.
+        cid = 'f' * 64
+        cgroup = self.state / 'cgroup2'
+        folder = cgroup / 'machine.slice' / ('libpod-' + cid + '.scope') / 'container'
+        folder.mkdir(parents=True)
+        (folder / 'memory.stat').write_text(f'anon {70 << 20}\nshmem {2 << 20}\nfile {9 << 20}\n')
+        self.assertEqual(kept_runtime.credit_mib([cid], cgroup), 72)
+        # The file cache MemAvailable already counts is left out, as on the docker forms.
+        self.assertEqual(kept_runtime.credit_mib([cid, 'a' * 64], cgroup), 72)
+
+    def test_the_docker_forms_still_win_when_both_hierarchies_are_present(self):
+        cid = 'e' * 64
+        cgroup = self.state / 'cgroup'
+        docker_folder = cgroup / kept_runtime.CGROUP_PATHS[0].format(id=cid)
+        docker_folder.mkdir(parents=True)
+        (docker_folder / 'memory.stat').write_text(f'anon {10 << 20}\nshmem 0\n')
+        libpod_folder = cgroup / kept_runtime.CGROUP_PATHS[2].format(id=cid)
+        libpod_folder.mkdir(parents=True)
+        (libpod_folder / 'memory.stat').write_text(f'anon {999 << 20}\nshmem 0\n')
+        self.assertEqual(kept_runtime.credit_mib([cid], cgroup), 10)
+
+    def test_the_docker_paths_come_first_and_are_unchanged(self):
+        self.assertEqual(kept_runtime.CGROUP_PATHS[:2], ('system.slice/docker-{id}.scope', 'docker/{id}'))
+        self.assertEqual(kept_runtime.CGROUP_PATHS[2], 'machine.slice/libpod-{id}.scope/container')
+
     def test_a_claimed_record_serves_only_the_start_that_took_it_and_its_stages(self):
         self.leave(now=1000)
         record = kept_runtime.claim(self.state)

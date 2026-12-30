@@ -156,6 +156,23 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(profile.ProfileError, 'docker_data_root_unavailable'):
                 profile.validated_identity(self.profile)
 
+    def test_the_info_record_is_returned_with_the_identity_from_one_call(self):
+        # resource_policy.device derives the engine identity from the record the
+        # validation fetched, so one validation stays one `docker info` on the host.
+        host = profile.DockerProfile('/var/lib/docker', '/var/run/docker.sock', False)
+        with patch.object(profile, 'validate_capabilities'), \
+                patch.object(profile, 'docker_json', return_value=self.info) as calls, \
+                patch.object(profile.Path, 'is_dir', return_value=True):
+            self.assertEqual(profile.validated_info(host), self.info)
+            self.assertEqual(profile.validated_identity(host), 'daemon-a')
+        self.assertEqual([call.args for call in calls.call_args_list],
+                         [('info', '--format', '{{json .}}')] * 2)
+        with patch.object(profile, 'validate_capabilities'), \
+                patch.object(profile, 'docker_json', return_value=dict(self.info, ID='')), \
+                patch.object(profile.Path, 'is_dir', return_value=True):
+            with self.assertRaisesRegex(profile.ProfileError, 'daemon_identity_missing'):
+                profile.validated_info(host)
+
     def test_capability_bridge_passes_the_selected_profile_and_pass_line(self):
         selected = profile.DockerProfile(profile.PODMAN_ROOT, profile.PODMAN_SOCKET, True, 'fixture', 'podman-v1')
         for chosen, line in ((selected, 'podman-v1'), (self.profile, 'local-v1')):
@@ -282,3 +299,85 @@ class RuntimeProfileTests(unittest.TestCase):
             daemon.assert_not_called()
             self.assertEqual(profile.main(['check']), 0)
             daemon.assert_called_once_with(selected)
+
+
+class EngineIdentityTests(unittest.TestCase):
+    """One stable identity per engine installation, behind the profile."""
+
+    def podman_info(self, call):
+        # Measured 2026-12-29 (probe2, verb): a different UUID on every call.
+        ids = ('78e3659f' + 'a' * 24, 'ade4a2f4' + 'b' * 24, 'a2c06405' + 'c' * 24)
+        return {'ID': ids[call], 'ServerVersion': '6.2.1', 'DockerRootDir': '/var/lib/containers/storage',
+                'OSType': 'linux'}
+
+    def test_podman_records_with_different_ids_give_one_identity(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.engine_identity(self.podman_info(0)), 'podman:6.2.1:/var/lib/containers/storage')
+            self.assertEqual([profile.engine_identity(self.podman_info(call)) for call in range(3)],
+                             ['podman:6.2.1:/var/lib/containers/storage'] * 3)
+
+    def test_podman_identity_follows_the_installation_it_names(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            moved = dict(self.podman_info(0), DockerRootDir='/srv/containers/storage')
+            upgraded = dict(self.podman_info(0), ServerVersion='6.3.0')
+            self.assertNotEqual(profile.engine_identity(moved), profile.engine_identity(self.podman_info(0)))
+            self.assertNotEqual(profile.engine_identity(upgraded), profile.engine_identity(self.podman_info(0)))
+
+    def test_local_v1_identity_is_the_daemon_id_exactly_as_before(self):
+        info = {'ID': 'daemon-a'}
+        self.assertEqual(profile.engine_identity(info), 'daemon-a')
+        self.assertEqual(profile.engine_identity(info, 'local-v1'), 'daemon-a')
+        self.assertEqual(profile.engine_identity(dict(info, ID='daemon-b')), 'daemon-b')
+
+    def test_an_explicit_profile_name_overrides_the_environment(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.engine_identity({'ID': 'daemon-a'}, 'local-v1'), 'daemon-a')
+            self.assertEqual(profile.engine_identity({'ID': 'daemon-a', 'ServerVersion': '6.2.1',
+                                                      'DockerRootDir': '/var/lib/containers/storage'}),
+                             'podman:6.2.1:/var/lib/containers/storage')
+
+    def test_local_v1_a_changed_id_still_means_another_daemon(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertNotEqual(profile.engine_identity({'ID': 'daemon-a'}),
+                                profile.engine_identity({'ID': 'daemon-b'}))
+
+    def test_a_record_without_what_the_profile_needs_refuses(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            for info in (None, 'info', {'ID': 'x'}, {'ID': 'x', 'ServerVersion': ''},
+                         {'ID': 'x', 'ServerVersion': '6.2.1'}, {'ID': 'x', 'DockerRootDir': '/var/lib/containers/storage'}):
+                with self.subTest(info=info), self.assertRaises(profile.ProfileError):
+                    profile.engine_identity(info)
+        with patch.dict('os.environ', {}, clear=True):
+            for info in (None, 'info', {'ServerVersion': '25'}):
+                with self.subTest(info=info), self.assertRaises(profile.ProfileError):
+                    profile.engine_identity(info)
+
+
+class RecordEnvTests(unittest.TestCase):
+    """The record environment comparison ignores exactly Podman's injected entry."""
+
+    def record(self, *extra):
+        return {'Config': {'Env': ['JWT_SECRET=one', 'IMAGE_DEFAULT=two', *extra]}}
+
+    def test_podman_injected_entry_is_ignored_and_nothing_else(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.record_env(self.record('container=podman')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two'})
+            self.assertEqual(profile.record_env(self.record('container=podman', 'OTHER=three')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'OTHER': 'three'})
+
+    def test_a_differently_valued_container_entry_stays_and_is_compared(self):
+        with patch.dict('os.environ', {'SBARBASE_DOCKER_PROFILE': 'podman-v1'}):
+            self.assertEqual(profile.record_env(self.record('container=other')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'container': 'other'})
+
+    def test_local_v1_record_is_taken_exactly_as_it_says(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(profile.record_env(self.record('container=podman')),
+                             {'JWT_SECRET': 'one', 'IMAGE_DEFAULT': 'two', 'container': 'podman'})
+
+    def test_malformed_records_refuse(self):
+        for record in (None, 'record', {'Config': None}, {'Config': {'Env': 'JWT_SECRET=one'}}):
+            with self.subTest(record=record), self.assertRaises(profile.ProfileError):
+                profile.record_env(record)
+

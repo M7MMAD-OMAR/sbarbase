@@ -290,6 +290,25 @@ VOLUME_ROOT = '/var/lib/docker'
 _device = {}
 
 
+def volume_root():
+    """The host directory this engine stores the installation's named volumes under.
+
+    io_device resolves the block device behind it. local-v1 keeps Docker Engine's
+    data root, exactly the path above. Podman has no /var/lib/docker: its named
+    volumes live under <graph root>/volumes (measured 2026-12-29 on Podman 6.2.1:
+    /var/lib/containers/storage/volumes/<name>/_data), and the podman-v1 profile's
+    data root is that graph root.
+    """
+    import docker_profile
+    try:
+        profile = docker_profile.from_environment()
+    except docker_profile.ProfileError as error:
+        raise ResourcePolicyError(error.reason) from error
+    if profile.profile == 'podman-v1':
+        return profile.data_root.rstrip('/') + '/volumes'
+    return VOLUME_ROOT
+
+
 def _findmnt(target):
     import subprocess
     result = subprocess.run(['findmnt', '-no', 'SOURCE', '--target', target],
@@ -297,7 +316,7 @@ def _findmnt(target):
     return result.stdout.strip() if result.returncode == 0 else ''
 
 
-def io_device(path=VOLUME_ROOT, runner=None):
+def io_device(path=None, runner=None):
     """The one block device this installation's volumes are written to, or None.
 
     The device differs per machine, and a request naming a device the daemon
@@ -308,7 +327,7 @@ def io_device(path=VOLUME_ROOT, runner=None):
     than launching a container with no block IO separation.
     """
     run = runner or _findmnt
-    probe = Path(path)
+    probe = Path(volume_root() if path is None else path)
     if not probe.is_dir():
         return None
     source = run(str(probe))
@@ -381,10 +400,16 @@ def device():
     import docker_profile
     try:
         profile = docker_profile.from_environment()
-        daemon_id = docker_profile.validated_identity(profile)
+        # The cache key carries the profile's stable engine identity, never the raw
+        # daemon ID: under podman-v1 the compat API answers a different ID on every
+        # call (measured 2026-12-29), so the raw field would never hit the cache. The
+        # identity is read from the one info record the validation fetched, so a
+        # resolution costs one `docker info` under both profiles.
+        identity = docker_profile.engine_identity(
+            docker_profile.validated_info(profile), profile.profile)
     except docker_profile.ProfileError as error:
         raise ResourcePolicyError(error.reason) from error
-    key = (profile.data_root, daemon_id)
+    key = (profile.data_root, identity)
     if key not in _device:
         _device[key] = io_device(profile.data_root)
     return _device[key]

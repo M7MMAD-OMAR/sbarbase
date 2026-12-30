@@ -102,6 +102,58 @@ def validate_daemon(profile, info):
     return daemon_id
 
 
+def engine_identity(info, profile_name=None):
+    """The stable identity of the engine installation behind one info record.
+
+    local-v1 returns Docker Engine's daemon UUID (info['ID']) exactly as before.
+    Podman has no daemon: through its compat API every `docker info` call answers
+    a different ID (measured 2026-12-29 on Podman 6.2.1, three calls, three
+    UUIDs, plus a fourth on the raw endpoint), so under podman-v1 the raw field
+    can neither key a cache nor prove the same engine, and the identity is built
+    from what names the installation itself: podman:<ServerVersion>:<DockerRootDir>.
+    """
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    if not isinstance(info, dict):
+        raise ProfileError('daemon_identity_missing')
+    if profile_name != 'podman-v1':
+        daemon_id = info.get('ID')
+        if not isinstance(daemon_id, str) or not daemon_id.strip():
+            raise ProfileError('daemon_identity_missing')
+        return daemon_id
+    version = info.get('ServerVersion')
+    root = info.get('DockerRootDir')
+    if (not isinstance(version, str) or not version.strip()
+            or not isinstance(root, str) or not root.strip()):
+        raise ProfileError('daemon_identity_missing')
+    return 'podman:' + version + ':' + root
+
+
+def record_env(record, profile_name=None):
+    """A container record's environment as this controller configured it.
+
+    Under podman-v1 the compat API injects exactly one entry into Config.Env of
+    every container, `container=podman` (measured 2026-12-29, section 4 of the
+    compatibility table); it belongs to the engine, never to the launch
+    configuration, so comparisons ignore exactly that entry and nothing else. A
+    differently valued `container` entry stays and fails the comparison, which is
+    the strict side. local-v1 records carry no such entry: the dict is exactly
+    what the record says.
+    """
+    if not isinstance(record, dict):
+        raise ProfileError('controller_inspection_invalid')
+    config = record.get('Config')
+    entries = config.get('Env') or [] if isinstance(config, dict) else None
+    if not isinstance(entries, list):
+        raise ProfileError('controller_inspection_invalid')
+    configured = dict(entry.split('=', 1) for entry in entries if '=' in entry)
+    if profile_name is None:
+        profile_name = os.environ.get('SBARBASE_DOCKER_PROFILE') or 'local-v1'
+    if profile_name == 'podman-v1' and configured.get('container') == 'podman':
+        del configured['container']
+    return configured
+
+
 def controller_mounts(profile, info, expected_id):
     if not isinstance(info, dict):
         raise ProfileError('controller_inspection_invalid')
@@ -253,9 +305,19 @@ def require_supported():
 
 def validated_identity(profile=None):
     """Return the daemon identity only after validating the mounted container profile."""
+    return validated_info(profile)['ID']
+
+
+def validated_info(profile=None):
+    """The validated daemon's info record, after the checks validated_identity is named for.
+
+    For the callers that derive more than the daemon ID from the record (the engine
+    identity of resource_policy.device), so that one validation stays one `docker info`.
+    """
     profile = from_environment() if profile is None else profile
     validate_capabilities(profile)
-    daemon_id = validate_daemon(profile, docker_json('info', '--format', '{{json .}}'))
+    info = docker_json('info', '--format', '{{json .}}')
+    validate_daemon(profile, info)
     if profile.container:
         identity = controller_id(profile_name=profile.profile)
         records = docker_json('inspect', identity)
@@ -266,7 +328,7 @@ def validated_identity(profile=None):
         controller_checkout(records[0], os.environ.get('SBARBASE_ROOT') or str(Path.cwd()))
     if not Path(profile.data_root).is_dir():
         raise ProfileError('docker_data_root_unavailable')
-    return daemon_id
+    return info
 
 
 def validate(profile=None):

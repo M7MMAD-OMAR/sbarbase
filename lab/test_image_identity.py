@@ -136,6 +136,25 @@ class MissingEvidenceTests(IsolatedHostCase):
         for alias in ('postgres','docker.io/library/postgres','index.docker.io/library/postgres'):
             self.assertTrue(identity.is_missing(REF,'[]\n','Error response from daemon: No such image: '+alias+'@'+PIN+'\n'))
 
+    def test_podman_image_inspect_absence_text_is_missing(self):
+        # Measured 2026-12-29 on Podman 6.2.1 through the compat API (verb, verb2).
+        error='Error response from daemon: failed to find image '+REF+': '+REF+': No such image\n'
+        self.assertTrue(identity.is_missing(REF,'[]\n',error))
+        for alias in ('postgres','docker.io/library/postgres'):
+            self.assertTrue(identity.is_missing(REF,'[]\n','Error response from daemon: failed to find image '+alias+'@'+PIN+': '+alias+'@'+PIN+': No such image\n'))
+
+    def test_podman_run_absence_text_is_missing(self):
+        error='docker: Error response from daemon: no such image: '+REF+': image not known\n'
+        self.assertTrue(identity.is_missing(REF,'[]\n',error))
+        self.assertTrue(identity.is_missing(REF,'[]','Error response from daemon: no such image: postgres@'+PIN+': image not known\n'))
+
+    def test_podman_absence_texts_naming_another_reference_are_not_proof(self):
+        for error in ('Error response from daemon: failed to find image other@'+OTHER+': other@'+OTHER+': No such image',
+                      'Error response from daemon: failed to find image postgres@'+PIN+': other@'+OTHER+': No such image',
+                      'Error response from daemon: no such image: other@'+OTHER+': image not known',
+                      'Error response from daemon: failed to find image '+REF+': '+REF+': No such image\nnext failure'):
+            with self.subTest(error=error):self.assertFalse(identity.is_missing(REF,'[]\n',error))
+
     def test_absence_substring_or_unexpected_stdout_is_not_proof(self):
         error='Error response from daemon: No such image: postgres@'+PIN
         for output,detail in (('bad',error),('[{}]',error),('{}',error),('[]','prefix '+error),('[]',error+' suffix'),('[]',error+'\nother failure'),('[]',''),('[]',error.replace(PIN,OTHER))):

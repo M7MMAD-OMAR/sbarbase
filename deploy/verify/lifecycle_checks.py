@@ -15,6 +15,9 @@ import subprocess
 import sys
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lab'))
+import docker_profile
+
 
 def command(argv, timeout=600):
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
@@ -257,11 +260,16 @@ def main():
             execute('control-types', ['bun', 'run', 'typecheck:control'], 'exit')
         else:
             execute('actual-journal', ['bun', 'lab/lifecycle-journal-check.ts'], expected_count=28)
-            info = command([*docker, 'info', '--format', '{{.ID}}'], 30)
-            if info.returncode or not info.stdout.strip():
-                raise RuntimeError('Assigned daemon identity unavailable')
+            info = command([*docker, 'info', '--format', '{{json .}}'], 30)
+            try:
+                # The identity the stage binds is the profile's stable engine identity,
+                # not the raw ID: under podman-v1 the compat API answers a different ID
+                # on every call (measured 2026-12-29).
+                daemon = docker_profile.engine_identity(json.loads(info.stdout) if info.returncode == 0 else None)
+            except (ValueError, TypeError, docker_profile.ProfileError):
+                raise RuntimeError('Assigned daemon identity unavailable') from None
             execute('actual-resources', ['/usr/bin/python3', 'lab/lifecycle-resource-check.py',
-                    '--docker-host', 'unix:///var/run/docker.sock', '--daemon-id', info.stdout.strip(),
+                    '--docker-host', 'unix:///var/run/docker.sock', '--daemon-id', daemon,
                     '--image', image_id], socket=True, expected_count=40)
         if source_digest(root) != initial:
             raise RuntimeError('Source changed during lifecycle verification')
