@@ -37,6 +37,18 @@ function provisioned() {
   close(){keys.close();catalog.close();}};
 }
 
+test('constructing a store raises the statement cache back past the 20 slot default',()=>{
+ const before=Database.MAX_QUERY_CACHE_SIZE;
+ try{
+  // Sink the process wide property to its default: the raise lives in the store
+  // constructors, so a store opened now must lift it again.
+  Database.MAX_QUERY_CACHE_SIZE=20;
+  const f=provisioned();
+  expect(Database.MAX_QUERY_CACHE_SIZE).toBeGreaterThanOrEqual(1024);
+  f.close();
+ }finally{Database.MAX_QUERY_CACHE_SIZE=before;}
+});
+
 test('a keyed request reads committed state 6 times: admission row, key lookup, the handler key check and two guards',async()=>{
  const counts=instrumentReads();
  try{
