@@ -29,12 +29,12 @@ Every change goes through the same five steps. Small changes pass through them q
 
 ### The local release check
 
-`sh scripts/release-check.sh` runs every source suite from the repository root, in order and stopping at the first failure: the frozen installs, both typechecks, the UI build, `bun test`, the website build and tests, and the Python unit tests. `--quick` limits the Python part to the suites that need no Docker and no git metadata. The pre-push hook is opt-in: `sh scripts/install-git-hooks.sh` points this checkout's `core.hooksPath` at `.githooks`, pushes of `main` or a tag then run the quick check first, and `SBARBASE_SKIP_HOOK=1` skips it for one push. A release bumps the version in one step: `/usr/bin/python3 scripts/bump-version.py 0.13.12` sets `package.json`, `release.json` and `deploy/capabilities/registry.json` together, and `--check` reports a disagreement. See [the engineering note](docs/engineering/LOCAL-RELEASE-CHECK.md).
+`sh scripts/release-check.sh` runs every source suite from the repository root, in order and stopping at the first failure: the frozen installs, both typechecks, the UI build, `bun test`, the website build and tests, and the Python unit tests. `--quick` limits the Python part to the suites that need no Docker and no git metadata. The pre-push hook is opt-in: `sh scripts/install-git-hooks.sh` points this checkout's `core.hooksPath` at `.githooks`, pushes of `main` or a tag then run the quick check first, and `SBARBASE_SKIP_HOOK=1` skips it for one push. A release bumps the version in one step: `/usr/bin/python3 scripts/bump-version.py 0.14.0` sets `package.json`, `release.json` and `deploy/capabilities/registry.json` together, and `--check` reports a disagreement. See [the engineering note](docs/engineering/LOCAL-RELEASE-CHECK.md).
 
 ```bash
 sh scripts/release-check.sh --quick
 sh scripts/install-git-hooks.sh
-/usr/bin/python3 scripts/bump-version.py 0.13.12
+/usr/bin/python3 scripts/bump-version.py 0.14.0
 ```
 
 ## Rules that are not negotiable

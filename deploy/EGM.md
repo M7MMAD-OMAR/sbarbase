@@ -126,7 +126,7 @@ Subdirectories without code, linked only:
 - [deploy/check_plan.py:check] Relative markdown link targets must stay inside the repository root and exist; absolute URLs and pure fragments are skipped.
 - [deploy/check_plan.py:check] The portability plan must contain sections '## 1.' through '## 11.'; the plans README index must list both plan documents.
 - [deploy/check_plan.py:check] The gauntlet ledger needs schema 1 and exactly the slice ids G0 through G12, unique; statuses are unproven, in-progress, passed or failed.
-- [deploy/verify/capability_registry.py:load_registry] deploy/capabilities/registry.json must carry the release version package.json declares (0.13.12 at this revision) and exactly the REQUIRED_BINDINGS inventory, each binding recording the sha256 of its file; one stale digest refuses every registry load and every proof.
+- [deploy/verify/capability_registry.py:load_registry] deploy/capabilities/registry.json must carry the release version package.json declares (0.14.0 at this revision) and exactly the REQUIRED_BINDINGS inventory, each binding recording the sha256 of its file; one stale digest refuses every registry load and every proof.
 - [lab/test_registry_bindings.py:stale_bindings] The guard hashes every bound file without Docker and fails once, naming each stale or missing binding with the recorded and actual digest and the refresh command.
 - [deploy/check_plan.py:check] Non-passed slices need a next action; passed slices need evidence and valid coverage proof from capability_registry.coverage; a complete ledger allows no unpassed slice.
 - [deploy/check_plan.py:check] Source record needs schema 1, a 40 hex commit, a non-empty files list, each with 64 hex sha256 and a URL containing the full commit.

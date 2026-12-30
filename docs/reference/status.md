@@ -8,7 +8,7 @@ Observed through 2026-11-22 for the release, with documentation corrected on 202
 
 | Item | Current observation |
 |---|---|
-| Source release | 0.13.12, published on GitHub on 2026-12-29; check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets |
+| Source release | 0.14.0, published on GitHub on 2026-12-30; check [Latest on GitHub](https://github.com/M7MMAD-OMAR/sbarbase/releases/latest) for publication and downloadable assets |
 | Owner installation | Signed release v0.13.3 (`ae2916b`), installed through the ordinary release channel and confirmed by the guarded updater on 2026-11-14 ([evidence](../evidence/server-pgmq-rotation-2026-11-14.json)) |
 | Documentation website | [base.sbarah.com](https://base.sbarah.com/), Arabic at `/docs/`, English at `/en/docs/` |
 | Owner console | `https://sbarbase.sbarah.com`; other installations use their own configured origin |

@@ -1,9 +1,9 @@
 {
-  "version": "0.13.12",
+  "version": "0.14.0",
   "minimum_from": "0.3.1",
   "notes": {
-    "en": "Console TLS proxy: a refused upstream connect is retried on Bun 1.4 and later, so a request that arrives while the console restarts no longer gets 502 at once. The capability registry binding for catalog-schema matches the source again, with a guard test. vite 8.4.6 and a patched hono on the /mcp path. A local release check and a one-step version bump. The documentation names the released version on every page.",
-    "ar": "وكيل TLS أمام اللوحة: يُعاد إرسال الطلب المرفوض من الخدمة خلفه على Bun 1.4 وما بعده، فلا يتلقى الطلب الذي يصل أثناء إعادة تشغيل اللوحة 502 فورًا. ويطابق ربط catalog-schema في سجلّ القدرات المصدر من جديد، مع اختبار حارس. وvite 8.4.6 وhono المرقّعة على مسار /mcp. وفحص إصدار محلّيّ ورفع رقم الإصدار بخطوة واحدة. وتسمّي الوثائق الإصدار المنشور في كل صفحة."
+    "en": "Podman arrives as a second engine profile beside Docker: admission, service unit, installer and the supervisor's own engine assumptions are engine-aware as source, with the measured compatibility table and its committed evidence, and the control image builds under Buildah. The console ships precompressed assets and loads pages on demand. The gateway and the supervisor make fewer engine calls: 6 SQLite statements per keyed request instead of 13, one network inspect only when the network list changes. Bun 1.5.0 was measured and deferred; the pin stays 1.3.14. Nothing under podman-v1 is proven yet: no install, start or recovery has run.",
+    "ar": "يدخل Podman ملف تعريف محرك ثانٍ بجانب Docker: القبول ووحدة الخدمة والمثبّت وافتراضات المشرف نفسه صارت واعية للمحرك كمصدر، مع جدول التوافق المقيس وأدلته المودوعة، وتُبنى صورة التحكم تحت Buildah. وتشحن لوحة الإدارة ملفات مضغوطة سلفًا وتحمّل الصفحات عند الطلب. ويُجري البوابة والمشرف استدعاءات محرك أقل: 6 جمل SQLite لكل طلب بالمفتاح بدل 13، وفحص شبكة واحد فقط عند تغيّر قائمة الشبكات. قيس Bun 1.5.0 وأُجّل؛ يبقى التثبيت 1.3.14. لا شيء تحت podman-v1 مثبت بعد: لم يجري تثبيت ولا تشغيل ولا استعادة."
   },
   "migrations": []
 }

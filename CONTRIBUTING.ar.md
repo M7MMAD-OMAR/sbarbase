@@ -29,12 +29,12 @@
 
 ### فحص الإصدار المحلي
 
-يشغّل `sh scripts/release-check.sh` كل مجموعات المصدر من جذر المستودع بالترتيب، ويتوقف عند أول فشل: التثبيتات المجمّدة، وفحصا الأنواع، وبناء واجهة المستخدم، و`bun test`، وبناء الموقع واختباره، واختبارات الوحدة بلغة Python. ويقصّر `--quick` جزء Python إلى المجموعات السريعة التي لا تحتاج Docker ولا بيانات git. خطاف ما قبل الدفع اختياري: يجعل `sh scripts/install-git-hooks.sh` قيمة `core.hooksPath` في هذا المستودع المحلي تشير إلى `.githooks`، فيشغّل دفع `main` أو أي وسم الفحص السريع أولًا، ويتجاوزه `SBARBASE_SKIP_HOOK=1` لدفع واحد. وتُضبط قيمة الإصدار في خطوة واحدة: `/usr/bin/python3 scripts/bump-version.py 0.13.12` يكتب `package.json` و`release.json` و`deploy/capabilities/registry.json` معًا، ويبلغ `--check` عن أي اختلاف. انظر [ملاحظة الهندسة](docs/engineering/LOCAL-RELEASE-CHECK.md).
+يشغّل `sh scripts/release-check.sh` كل مجموعات المصدر من جذر المستودع بالترتيب، ويتوقف عند أول فشل: التثبيتات المجمّدة، وفحصا الأنواع، وبناء واجهة المستخدم، و`bun test`، وبناء الموقع واختباره، واختبارات الوحدة بلغة Python. ويقصّر `--quick` جزء Python إلى المجموعات السريعة التي لا تحتاج Docker ولا بيانات git. خطاف ما قبل الدفع اختياري: يجعل `sh scripts/install-git-hooks.sh` قيمة `core.hooksPath` في هذا المستودع المحلي تشير إلى `.githooks`، فيشغّل دفع `main` أو أي وسم الفحص السريع أولًا، ويتجاوزه `SBARBASE_SKIP_HOOK=1` لدفع واحد. وتُضبط قيمة الإصدار في خطوة واحدة: `/usr/bin/python3 scripts/bump-version.py 0.14.0` يكتب `package.json` و`release.json` و`deploy/capabilities/registry.json` معًا، ويبلغ `--check` عن أي اختلاف. انظر [ملاحظة الهندسة](docs/engineering/LOCAL-RELEASE-CHECK.md).
 
 ```bash
 sh scripts/release-check.sh --quick
 sh scripts/install-git-hooks.sh
-/usr/bin/python3 scripts/bump-version.py 0.13.12
+/usr/bin/python3 scripts/bump-version.py 0.14.0
 ```
 
 ## قواعد لا تفاوض فيها
