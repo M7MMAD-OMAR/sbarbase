@@ -37,15 +37,25 @@ function provisioned() {
   close(){keys.close();catalog.close();}};
 }
 
-test('constructing a store raises the statement cache back past the 20 slot default',()=>{
+test('opening a catalog lifts the statement cache back past the 20 slot default',()=>{
  const before=Database.MAX_QUERY_CACHE_SIZE;
  try{
   // Sink the process wide property to its default: the raise lives in the store
-  // constructors, so a store opened now must lift it again.
+  // constructors, so each store opened now must lift it again on its own.
   Database.MAX_QUERY_CACHE_SIZE=20;
-  const f=provisioned();
+  const catalog=new Catalog(':memory:');
   expect(Database.MAX_QUERY_CACHE_SIZE).toBeGreaterThanOrEqual(1024);
-  f.close();
+  catalog.close();
+ }finally{Database.MAX_QUERY_CACHE_SIZE=before;}
+});
+
+test('opening a key store lifts the statement cache back past the 20 slot default',()=>{
+ const before=Database.MAX_QUERY_CACHE_SIZE;
+ try{
+  Database.MAX_QUERY_CACHE_SIZE=20;
+  const keys=new KeyStore(':memory:');
+  expect(Database.MAX_QUERY_CACHE_SIZE).toBeGreaterThanOrEqual(1024);
+  keys.close();
  }finally{Database.MAX_QUERY_CACHE_SIZE=before;}
 });
 
