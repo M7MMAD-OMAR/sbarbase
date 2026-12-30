@@ -56,7 +56,7 @@
     {
       "id": "catalog-schema",
       "path": "src/control/catalog.ts",
-      "sha256": "aaba45e4afa83f6fc57f5d2b70315af969018130ca9ea349c0939ee67d8dda3d"
+      "sha256": "8eb30ce604e171d95f8dab482842a3eeaf779dadab39f2310ba660e866e970b4"
     },
     {
       "id": "native-fixture",

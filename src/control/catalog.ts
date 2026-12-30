@@ -1,4 +1,4 @@
-import {Database} from 'bun:sqlite';
+import {Database,type SQLQueryBindings,type Statement} from 'bun:sqlite';
 import {ENVIRONMENT_LIMIT,GATEWAY} from '../gateway/shares';
 import {DEFAULT_NEW_MODE,HOLD_MS,ON_DEMAND_BY_DEFAULT,ON_DEMAND_SERVICES,WAKES_PER_HOUR,WAKE_WINDOW_MS,idleMinutes,isMode,validIdleMinutes,type Mode,type OnDemandService} from './on-demand-policy';
 import {NOTIFY_EVERY_MS,UNUSED_CEILING_DAYS,UNUSED_FLOOR_DAYS,unusedDays} from './service-hints';
@@ -199,6 +199,17 @@ export function invitationEmail(value:string):string {
 
 export class Catalog {
   private db:Database;
+  private storeClosed=false;
+  /** The per-request gateway reads, compiled once here instead of through db.query()'s
+   * statement cache. Statement objects are stateless: every value is a bound parameter,
+   * so a reused statement behaves exactly like a freshly compiled one. */
+  private stRuntimeReady:Statement<{environment:string},[string]>;
+  private stRuntimeEpoch:Statement<{epoch:number},[string]>;
+  private stRuntimeDeleted:Statement<unknown,[string,string]>;
+  private stRuntimeRouting:Statement<{revision:number;maintenance:number;placement:string|null},[string]>;
+  /** The gateway's per-request admission row and its between-chunks guard row (see the methods). */
+  private stAdmission:Statement<{provision:string|null;lifecycle_state:string|null;epoch:number|null;deleted:string|null;revision:number|null;maintenance:number|null;placement:string|null},[string]>;
+  private stGeneration:Statement<{provision:string|null;lifecycle_state:string|null;epoch:number|null},[string]>;
   readonly managementSecurity:ManagementSecurity;
   private channels:NotificationChannel[];
   private readonly lifecycleAdmission:LifecycleAdmission|undefined;
@@ -207,6 +218,12 @@ export class Catalog {
   durableInventory:((runtime:string,installation:string)=>Promise<LifecycleResource[]>)|undefined;
   constructor(path:string,options?:{channels?:NotificationChannel[];lifecycleAdmission?:LifecycleAdmission}) {
     this.lifecycleAdmission=options?.lifecycleAdmission;
+    // bun:sqlite keeps db.query() statements in an LRU of Database.MAX_QUERY_CACHE_SIZE
+    // entries, 20 by default. This store compiles more than 20 distinct statements while
+    // opening (schema checks, migration), and on Bun 1.3.14 a cache that has overflowed
+    // once stops serving hits altogether, so every later read recompiled. Raise it once
+    // per process, before any store opens, past the ~200 distinct statements src runs.
+    Database.MAX_QUERY_CACHE_SIZE=Math.max(Database.MAX_QUERY_CACHE_SIZE,1024);
     this.db=new Database(path,{create:true,strict:true});
     this.managementSecurity=new ManagementSecurity(this.db);
     if(path!==':memory:') chmodSync(path,0o600);
@@ -388,6 +405,35 @@ export class Catalog {
       CREATE INDEX IF NOT EXISTS notification_outbox_at ON notification_outbox(at);
       CREATE INDEX IF NOT EXISTS notification_outbox_expiry ON notification_outbox(expires_at);`);
     this.migrate();
+    this.stRuntimeReady=this.guarded(this.db.prepare<{environment:string},[string]>("SELECT environment FROM provision_jobs WHERE runtime=? AND state='succeeded' AND NOT EXISTS (SELECT 1 FROM environment_lifecycle l WHERE l.runtime=provision_jobs.runtime AND l.state!='active')"));
+    this.stRuntimeEpoch=this.guarded(this.db.prepare<{epoch:number},[string]>('SELECT epoch FROM environment_lifecycle WHERE runtime=?'));
+    this.stRuntimeDeleted=this.guarded(this.db.prepare<unknown,[string,string]>(`SELECT 1 FROM deleted_runtimes WHERE runtime=? UNION ALL
+      SELECT 1 FROM environment_lifecycle WHERE runtime=? AND state!='active'`));
+    this.stRuntimeRouting=this.guarded(this.db.prepare<{revision:number;maintenance:number;placement:string|null},[string]>('SELECT revision,maintenance,placement FROM runtime_routing WHERE runtime=?'));
+    this.stAdmission=this.guarded(this.db.prepare<{provision:string|null;lifecycle_state:string|null;epoch:number|null;deleted:string|null;revision:number|null;maintenance:number|null;placement:string|null},[string]>(`SELECT p.state provision,l.state lifecycle_state,l.epoch epoch,d.runtime deleted,r.revision revision,r.maintenance maintenance,r.placement placement
+      FROM (SELECT ?1 runtime) x
+      LEFT JOIN provision_jobs p ON p.runtime=x.runtime
+      LEFT JOIN environment_lifecycle l ON l.runtime=x.runtime
+      LEFT JOIN deleted_runtimes d ON d.runtime=x.runtime
+      LEFT JOIN runtime_routing r ON r.runtime=x.runtime`));
+    this.stGeneration=this.guarded(this.db.prepare<{provision:string|null;lifecycle_state:string|null;epoch:number|null},[string]>(`SELECT p.state provision,l.state lifecycle_state,l.epoch epoch
+      FROM (SELECT ?1 runtime) x
+      LEFT JOIN provision_jobs p ON p.runtime=x.runtime
+      LEFT JOIN environment_lifecycle l ON l.runtime=x.runtime`));
+  }
+  /** Statement.get on a finalized statement returns the row it last read instead of failing
+   * (measured on Bun 1.3.14; isFinalized stays false after Database.close() there too), so a
+   * closed store would answer from memory. Wrap the held statements so a closed store throws
+   * exactly what a fresh db.query() throws: every read must come from committed state or not
+   * at all. */
+  private guarded<Row,Params extends SQLQueryBindings[]>(statement:Statement<Row,Params>):Statement<Row,Params> {
+    const get=statement.get.bind(statement) as (...params:Params)=>Row|undefined;
+    const isClosed=()=>this.storeClosed||statement.isFinalized;
+    (statement as {get:(...params:Params)=>Row|undefined}).get=(...params:Params)=>{
+      if(isClosed())throw new RangeError('Cannot use a closed database');
+      return get(...params);
+    };
+    return statement;
   }
   /** One ladder, one transaction, recorded in PRAGMA user_version. A catalog written by a
    * newer release is refused rather than read with rules it was not written for. */
@@ -1652,8 +1698,7 @@ export class Catalog {
     this.record(actor,action,environment,detail);
   }
   runtimeReady(runtime:string):boolean {
-    return !!this.db.query<{environment:string},[string]>(
-      "SELECT environment FROM provision_jobs WHERE runtime=? AND state='succeeded' AND NOT EXISTS (SELECT 1 FROM environment_lifecycle l WHERE l.runtime=provision_jobs.runtime AND l.state!='active')").get(runtime);
+    return !!this.stRuntimeReady.get(runtime);
   }
   getProvision(actor:string,environment:string):ProvisionJob {
     this.environmentProject(actor,environment,['owner','admin','viewer']);
@@ -2019,7 +2064,31 @@ export class Catalog {
       'SELECT resource,state,outcome,reclaimed_bytes FROM lifecycle_effects WHERE operation=?').all(row.operation)};
   }
   runtimeEpoch(runtime:string):number {
-    return this.db.query<{epoch:number},[string]>('SELECT epoch FROM environment_lifecycle WHERE runtime=?').get(runtime)?.epoch??0;
+    return this.stRuntimeEpoch.get(runtime)?.epoch??0;
+  }
+  /** One read for the gateway's per-request admission (src/gateway/managed.ts): provision
+   * readiness, the lifecycle fence with its epoch (when the runtime is not ready, deleted
+   * splits the revoked-key answer from the unknown-environment one) and the raw routing
+   * row. The routing fields come out unvalidated: the gateway builds them through
+   * runtimeRoutingFrom only after it has authorized the caller, because a malformed or
+   * native-dedicated placement must not be parsed, refused or disclosed before a key
+   * check. Every call executes the statement against committed state; nothing is carried
+   * across calls. */
+  runtimeAdmission(runtime:string):{ready:boolean;deleted:boolean;epoch:number;
+    revision:number|null;maintenance:number|null;placement:string|null} {
+    const row=this.stAdmission.get(runtime)!;
+    const ready=row.provision==='succeeded'&&(row.lifecycle_state===null||row.lifecycle_state==='active');
+    return {ready,deleted:row.deleted!==null||(row.lifecycle_state!==null&&row.lifecycle_state!=='active'),
+      epoch:row.epoch??0,revision:row.revision,maintenance:row.maintenance,placement:row.placement};
+  }
+  /** One read for the gateway's between-chunks guard: the two values a runtime change can
+   * move between two chunks (provision readiness and the epoch; deleting or restoring an
+   * environment is what revokes its keys). Same semantics as runtimeReady plus runtimeEpoch,
+   * in one statement. Every call executes against committed state. */
+  runtimeGeneration(runtime:string):{ready:boolean;epoch:number} {
+    const row=this.stGeneration.get(runtime)!;
+    return {ready:row.provision==='succeeded'&&(row.lifecycle_state===null||row.lifecycle_state==='active'),
+      epoch:row.epoch??0};
   }
   lifecycle(actor:string,environment:string):LifecycleOperation|null {
     this.retainedProject(actor,environment,['owner','admin']);
@@ -2188,8 +2257,7 @@ export class Catalog {
   }
   /** A runtime whose environment was deleted: the gateway answers it like a revoked key. */
   runtimeDeleted(runtime:string):boolean {
-    return !!this.db.query(`SELECT 1 FROM deleted_runtimes WHERE runtime=? UNION ALL
-      SELECT 1 FROM environment_lifecycle WHERE runtime=? AND state!='active'`).get(runtime,runtime);
+    return !!this.stRuntimeDeleted.get(runtime,runtime);
   }
   /** Re-links an environment restored from a backup of another installation to its recorded
    * organization and project, keeping every recorded id and the runtime id, and queues its
@@ -2257,11 +2325,18 @@ export class Catalog {
     }).immediate();
   }
   runtimeRouting(runtime:string):RuntimeRouting {
-    const row=this.db.query<{revision:number;maintenance:number;placement:string|null},[string]>(
-      'SELECT revision,maintenance,placement FROM runtime_routing WHERE runtime=?').get(runtime);
-    if(!row)return {revision:0,maintenance:false,placement:null};
-    const routing={revision:row.revision,maintenance:row.maintenance===1,
-      placement:row.placement===null?null:validatePlacement(JSON.parse(row.placement))};
+    const row=this.stRuntimeRouting.get(runtime);
+    return this.routingOf(runtime,row?.revision??null,row?.maintenance??null,row?.placement??null);
+  }
+  /** Builds the routing object from the raw fields an admission row carries, validating
+   * them exactly as runtimeRouting does (both steps throw on a malformed row). */
+  runtimeRoutingFrom(runtime:string,revision:number|null,maintenance:number|null,placement:string|null):RuntimeRouting {
+    return this.routingOf(runtime,revision,maintenance,placement);
+  }
+  private routingOf(runtime:string,revision:number|null,maintenance:number|null,placement:string|null):RuntimeRouting {
+    if(revision===null)return {revision:0,maintenance:false,placement:null};
+    const routing:RuntimeRouting={revision,maintenance:maintenance===1,
+      placement:placement===null?null:validatePlacement(JSON.parse(placement))};
     resolveRuntimePlacement(runtime,routing);
     return routing;
   }
@@ -2412,5 +2487,5 @@ export class Catalog {
           OR (NOT EXISTS (SELECT 1 FROM installation_bootstrap) AND EXISTS (SELECT 1 FROM memberships WHERE actor=? AND role IN ('owner','admin')))))
       ORDER BY at DESC,channel LIMIT ?`).all(actor,actor,limit);
   }
-  close(){this.db.close();}
+  close(){this.storeClosed=true;this.db.close();}
 }
