@@ -7,10 +7,10 @@
     ]
   },
   "auth": {
-    "tag": "public.ecr.aws/supabase/gotrue:v2.197.0",
-    "id": "sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b",
+    "tag": "public.ecr.aws/supabase/gotrue:v2.200.0",
+    "id": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
     "digests": [
-      "public.ecr.aws/supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b"
+      "public.ecr.aws/supabase/gotrue@sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"
     ]
   },
   "rest": {
